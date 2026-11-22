@@ -813,13 +813,13 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
             raise HTTPException(422, "End time must not be earlier than start time.")
         try:
             summary = await sync_history_with_telethon(
-                api_id=int(cfg.TELETHON_API_ID),
-                api_hash=cfg.TELETHON_API_HASH.strip(),
+                api_id=int(cfg.effective_telethon_api_id),
+                api_hash=cfg.effective_telethon_api_hash,
                 target_date=body.day,
                 start_time=start_t,
                 end_time=end_t,
                 session_path=cfg.TELETHON_SESSION_FILE,
-                string_session=cfg.TELETHON_STRING_SESSION.strip() or None,
+                string_session=cfg.effective_telethon_string_session or None,
                 group_filter=body.group.strip() or None,
                 dry_run=False,
                 reconcile_missing=True,

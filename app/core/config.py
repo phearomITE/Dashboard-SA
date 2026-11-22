@@ -90,9 +90,24 @@ class Settings(BaseSettings):
     TELETHON_API_ID: int | None = None
     TELETHON_API_HASH: str = ""
     TELETHON_STRING_SESSION: str = ""
+    TELEGRAM_API_ID: int | None = None
+    TELEGRAM_API_HASH: str = ""
+    TELEGRAM_STRING_SESSION: str = ""
     TELETHON_SESSION_FILE: str = "backups/telethon_recovery.session"
     TELETHON_AUTO_RECOVER_ON_STARTUP: bool = False
     TELETHON_AUTO_RECOVER_DAILY_2300: bool = True
+
+    @property
+    def effective_telethon_api_id(self) -> int | None:
+        return self.TELETHON_API_ID or self.TELEGRAM_API_ID
+
+    @property
+    def effective_telethon_api_hash(self) -> str:
+        return (self.TELETHON_API_HASH or self.TELEGRAM_API_HASH or "").strip()
+
+    @property
+    def effective_telethon_string_session(self) -> str:
+        return (self.TELETHON_STRING_SESSION or self.TELEGRAM_STRING_SESSION or "").strip()
 
     SKIP_CAMBODIA_HOLIDAYS: bool = True
     EXTRA_HOLIDAY_DATES: str = ""

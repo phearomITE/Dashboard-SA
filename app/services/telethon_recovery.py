@@ -439,9 +439,9 @@ def _message_to_recovered(msg, sender) -> RecoveredMessage | None:
 def telethon_is_configured() -> bool:
     """Return True when Telethon API credentials and a session/StringSession exist."""
     cfg = get_settings()
-    if not cfg.TELETHON_API_ID or not cfg.TELETHON_API_HASH.strip():
+    if not cfg.effective_telethon_api_id or not cfg.effective_telethon_api_hash:
         return False
-    if cfg.TELETHON_STRING_SESSION.strip():
+    if cfg.effective_telethon_string_session:
         return True
     session_file = Path(cfg.TELETHON_SESSION_FILE)
     return session_file.is_file()
@@ -458,13 +458,13 @@ async def recover_today_if_configured(
     today = local_now().date()
     try:
         summary = await sync_history_with_telethon(
-            api_id=int(cfg.TELETHON_API_ID),
-            api_hash=cfg.TELETHON_API_HASH.strip(),
+            api_id=int(cfg.effective_telethon_api_id),
+            api_hash=cfg.effective_telethon_api_hash,
             target_date=today,
             start_time=start_time,
             end_time=end_time,
             session_path=cfg.TELETHON_SESSION_FILE,
-            string_session=cfg.TELETHON_STRING_SESSION.strip() or None,
+            string_session=cfg.effective_telethon_string_session or None,
             dry_run=False,
             reconcile_missing=True,
         )
