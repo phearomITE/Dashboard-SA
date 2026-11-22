@@ -176,12 +176,22 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
         return await coro
 
     def cached_endpoint(key, ttl_seconds, compute):
-        # Always serve live real-time database data (no stale response caching).
+        # 3-second micro-cache deduplicates concurrent burst requests while staying live real-time.
+        live_ttl = min(int(ttl_seconds), 3)
+        if not preview and live_ttl > 0:
+            now_utc = datetime.now(timezone.utc)
+            entry = api_cache.get(key)
+            if entry and entry[0] > now_utc:
+                return entry[1]
         with sessions() as db:
-            return compute(db)
+            value = compute(db)
+            if not preview and live_ttl > 0 and db.get_bind().dialect.name == "postgresql":
+                api_cache[key] = (datetime.now(timezone.utc) + timedelta(seconds=live_ttl), value)
+                if len(api_cache) > 256:
+                    api_cache.clear()
+            return value
 
     def cached_query(db, key, ttl_seconds, compute):
-        # Always execute live real-time queries.
         return compute()
 
     @app.middleware("http")
