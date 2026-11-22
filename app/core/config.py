@@ -91,7 +91,7 @@ class Settings(BaseSettings):
     TELETHON_API_HASH: str = ""
     TELETHON_STRING_SESSION: str = ""
     TELETHON_SESSION_FILE: str = "backups/telethon_recovery.session"
-    TELETHON_AUTO_RECOVER_ON_STARTUP: bool = True
+    TELETHON_AUTO_RECOVER_ON_STARTUP: bool = False
 
     SKIP_CAMBODIA_HOLIDAYS: bool = True
     EXTRA_HOLIDAY_DATES: str = ""

@@ -39,11 +39,19 @@ function route() {
 }
 function go(target) { location.hash = target; mobile.value = false }
 let timer
+function pollWorkspace() {
+  if (s.signedIn && !document.hidden && !s.busy && !s.loading && !s.form) refresh()
+}
 onMounted(async () => {
   route(); window.addEventListener('hashchange', route); await start()
-  timer = setInterval(() => { if (s.signedIn && !document.hidden && !s.busy && !s.loading && !s.form) refresh() }, 60000)
+  timer = setInterval(pollWorkspace, 10000)
+  document.addEventListener('visibilitychange', pollWorkspace)
 })
-onUnmounted(() => { clearInterval(timer); window.removeEventListener('hashchange', route) })
+onUnmounted(() => {
+  clearInterval(timer)
+  window.removeEventListener('hashchange', route)
+  document.removeEventListener('visibilitychange', pollWorkspace)
+})
 async function login() {
   loginBusy.value=true; loginError.value=''
   try { await signIn(code.value); code.value='' } catch(e) { loginError.value=e.message } finally { loginBusy.value=false }

@@ -176,31 +176,13 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
         return await coro
 
     def cached_endpoint(key, ttl_seconds, compute):
-        if not preview:
-            now = datetime.now(timezone.utc)
-            entry = api_cache.get(key)
-            if entry and entry[0] > now:
-                return entry[1]
+        # Always serve live real-time database data (no stale response caching).
         with sessions() as db:
-            value = compute(db)
-            if not preview and db.get_bind().dialect.name == "postgresql":
-                api_cache[key] = (datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds), value)
-                if len(api_cache) > 256:
-                    api_cache.clear()
-            return value
+            return compute(db)
 
     def cached_query(db, key, ttl_seconds, compute):
-        if preview or db.get_bind().dialect.name != "postgresql":
-            return compute()
-        now = datetime.now(timezone.utc)
-        entry = api_cache.get(key)
-        if entry and entry[0] > now:
-            return entry[1]
-        value = compute()
-        api_cache[key] = (now + timedelta(seconds=ttl_seconds), value)
-        if len(api_cache) > 256:
-            api_cache.clear()
-        return value
+        # Always execute live real-time queries.
+        return compute()
 
     @app.middleware("http")
     async def private_api(request: Request, call_next):

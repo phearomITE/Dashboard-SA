@@ -1,5 +1,5 @@
 <script setup>
-import {computed,onMounted,reactive,ref,watch} from 'vue'
+import {computed,onMounted,onUnmounted,reactive,ref,watch} from 'vue'
 import {Check,Download,Pencil,Search,Trash2,X} from 'lucide-vue-next'
 import {useWorkspace} from './workspace'
 import ProfileAvatar from './ProfileAvatar.vue'
@@ -57,7 +57,21 @@ async function load(){
   try{const result=await request('missing-report?'+new URLSearchParams({from_date:from.value,to_date:to.value}));if(run===serial)rows.value=result.rows}
   catch(e){if(run===serial)error.value=e.message}finally{if(run===serial)busy.value=false}
 }
-watch([from,to],load);onMounted(load)
+let pollTimer=null
+function pollMissing(){
+  if(!document.hidden&&!busy.value&&!modal.value&&!reasonModal.value)load()
+}
+watch([from,to],load)
+onMounted(()=>{
+  load()
+  pollTimer=setInterval(pollMissing,10000)
+  document.addEventListener('visibilitychange',pollMissing)
+})
+onUnmounted(()=>{
+  serial++
+  clearInterval(pollTimer)
+  document.removeEventListener('visibilitychange',pollMissing)
+})
 function openEdit(row){
   modalError.value=''
   editForm.name=row.name||''
