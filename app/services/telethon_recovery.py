@@ -447,7 +447,10 @@ def telethon_is_configured() -> bool:
     return session_file.is_file()
 
 
-async def recover_today_if_configured() -> RecoverySummary | None:
+async def recover_today_if_configured(
+    start_time: time = time(0, 0),
+    end_time: time = time(23, 59, 59),
+) -> RecoverySummary | None:
     """Safely backfill today's history in the background when Telethon is configured."""
     cfg = get_settings()
     if not telethon_is_configured():
@@ -458,16 +461,18 @@ async def recover_today_if_configured() -> RecoverySummary | None:
             api_id=int(cfg.TELETHON_API_ID),
             api_hash=cfg.TELETHON_API_HASH.strip(),
             target_date=today,
-            start_time=time(0, 0),
-            end_time=time(23, 59, 59),
+            start_time=start_time,
+            end_time=end_time,
             session_path=cfg.TELETHON_SESSION_FILE,
             string_session=cfg.TELETHON_STRING_SESSION.strip() or None,
             dry_run=False,
             reconcile_missing=True,
         )
         logger.info(
-            "Startup Telethon recovery completed: date=%s groups=%s/%s pins=+%s reports=+%s repaired=%s cleared_alerts=%s",
+            "Telethon auto-recovery completed: date=%s window=%s-%s groups=%s/%s pins=+%s reports=+%s repaired=%s cleared_alerts=%s",
             summary.target_date,
+            start_time.strftime("%H:%M"),
+            end_time.strftime("%H:%M"),
             summary.groups_synced,
             summary.groups_total,
             summary.recovered_pins,
@@ -477,8 +482,13 @@ async def recover_today_if_configured() -> RecoverySummary | None:
         )
         return summary
     except Exception:
-        logger.exception("Startup Telethon recovery failed")
+        logger.exception("Telethon auto-recovery failed")
         return None
+
+
+async def recover_nightly_if_configured() -> RecoverySummary | None:
+    """Scheduled daily 23:00 recovery across all Telegram groups (06:00-23:00)."""
+    return await recover_today_if_configured(start_time=time(6, 0), end_time=time(23, 0, 59))
 
 
 async def sync_history_with_telethon(

@@ -312,7 +312,11 @@ def start_scheduler(app: Application) -> AsyncIOScheduler:
         misfire_grace_time=300,
     )
 
-    from app.services.telethon_recovery import recover_today_if_configured, telethon_is_configured
+    from app.services.telethon_recovery import (
+        recover_nightly_if_configured,
+        recover_today_if_configured,
+        telethon_is_configured,
+    )
     if settings.TELETHON_AUTO_RECOVER_ON_STARTUP and telethon_is_configured():
         scheduler.add_job(
             recover_today_if_configured,
@@ -326,6 +330,21 @@ def start_scheduler(app: Application) -> AsyncIOScheduler:
             coalesce=True,
             misfire_grace_time=300,
         )
+    if settings.TELETHON_AUTO_RECOVER_DAILY_2300:
+        scheduler.add_job(
+            recover_nightly_if_configured,
+            trigger=CronTrigger(
+                hour=23,
+                minute=0,
+                timezone=settings.APP_TIMEZONE,
+            ),
+            id="telethon_daily_2300_recovery",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=600,
+        )
+        logger.info("Scheduled daily 23:00 Telethon history recovery (06:00-23:00, all groups).")
 
     scheduler.start()
     return scheduler

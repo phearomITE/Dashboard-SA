@@ -37,7 +37,7 @@ async function saveControllerAlerts(){
   try{await save('monitoring/controller-alerts','PUT',{enabled:controllerAlertsEnabled.value,group_id:Number(controllerGroupId.value)},'Controller alert settings saved.')}
   catch(e){settingsError.value=e.message}finally{settingsBusy.value=false}
 }
-const recDay=ref((s.data.now||'').slice(0,10)),recFrom=ref('06:00'),recTo=ref('23:59'),recGroup=ref(''),recBusy=ref(false),recError=ref('')
+const recDay=ref((s.data.now||'').slice(0,10)),recFrom=ref('06:00'),recTo=ref('23:00'),recGroup=ref(''),recBusy=ref(false),recError=ref('')
 async function runTelethonRecovery(){
   recBusy.value=true;recError.value=''
   try{await save('recovery/run','POST',{day:recDay.value,from_time:recFrom.value,to_time:recTo.value,group:recGroup.value})}
@@ -277,7 +277,7 @@ async function submitUploadMaster(){
         <button class="primary" :disabled="recBusy||!s.data.telethon_configured"><Download :size="15"/>{{recBusy?'Recovering…':'Recover missed data'}}</button>
       </form>
       <p v-if="recError" class="error-text" role="alert">{{recError}}</p>
-      <p class="form-hint">{{s.data.telethon_configured?'Telethon session is configured and ready.':'Configure TELETHON_API_ID, TELETHON_API_HASH, and TELETHON_STRING_SESSION on the server to enable web recovery.'}}</p>
+      <p class="form-hint">{{s.data.telethon_configured?'Telethon session is configured and ready. Auto-recovery runs automatically every day at 23:00 (06:00–23:00 across all groups).':'Configure TELETHON_API_ID, TELETHON_API_HASH, and TELETHON_STRING_SESSION on the server to enable web recovery and daily 23:00 auto-recovery.'}}</p>
     </section>
     <section class="panel padded settings-panel"><div class="panel-head"><div><h2>Workspace access</h2><p>{{s.preview?'This preview uses fictional data and an isolated database.':s.authRequired?'Management administrators sign in with a private, one-time Telegram code.':'This local dashboard opens directly without a sign-in code.'}}</p></div><ShieldCheck class="quiet"/></div>
       <div class="setting-row"><span class="icon-tile blue"><Database :size="19"/></span><div><strong>{{s.preview?'Preview database':'Operations database'}}</strong><small>{{s.preview?'Changes last for this preview session.':'Roster, product, and alert changes are saved in PostgreSQL.'}}</small></div></div>
