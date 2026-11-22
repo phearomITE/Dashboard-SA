@@ -415,18 +415,26 @@ def build_daily_report_workbook(data: dict) -> bytes:
 
     skus = data["skus"]
     header_fill = PatternFill("solid", fgColor="14532D")
-    sub_fill = PatternFill("solid", fgColor="E8F3EC")
-    total_fill = PatternFill("solid", fgColor="F1F5F9")
+    sub_fill = PatternFill("solid", fgColor="DCFCE7")
+    col_fill = PatternFill("solid", fgColor="F1F5F9")
+    lead_fill = PatternFill("solid", fgColor="F8FAFC")
+    total_fill = PatternFill("solid", fgColor="E2E8F0")
     white_bold = Font(bold=True, color="FFFFFF", size=10)
-    dark_bold = Font(bold=True, color="0F172A", size=10)
+    green_bold = Font(bold=True, color="14532D", size=9.5)
+    dark_bold = Font(bold=True, color="0F172A", size=9.5)
+    value_font = Font(bold=True, color="0F172A", size=9.5)
+    zero_font = Font(bold=False, color="94A3B8", size=9.5)
     title_font = Font(bold=True, color="14532D", size=12)
     thin = Side(style="thin", color="CBD5E1")
+    med = Side(style="medium", color="64748B")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    total_border = Border(left=thin, right=thin, top=med, bottom=med)
     center = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
     date_text = data["from_date"] if data["from_date"] == data["to_date"] else f"{data['from_date']} to {data['to_date']}"
 
     def populate_sheet(ws, title: str, rows: list[dict], total_row: dict, include_dealer: bool) -> None:
+        ws.views.sheetView[0].showGridLines = True
         lead_cols = 2 if include_dealer else 1
         total_cols = lead_cols + 10 + len(skus)
         c_team = lead_cols + 1
@@ -441,6 +449,9 @@ def build_daily_report_workbook(data: dict) -> bytes:
         ws.cell(4, 1, title).font = title_font
 
         h1, h2, h3 = 5, 6, 7
+        ws.row_dimensions[h1].height = 24
+        ws.row_dimensions[h2].height = 20
+        ws.row_dimensions[h3].height = 40
 
         ws.cell(h1, 1, "REGION")
         ws.merge_cells(start_row=h1, start_column=1, end_row=h3, end_column=1)
@@ -449,7 +460,9 @@ def build_daily_report_workbook(data: dict) -> bytes:
             ws.merge_cells(start_row=h1, start_column=2, end_row=h3, end_column=2)
 
         ws.cell(h1, c_team, "Sales Team")
-        ws.merge_cells(start_row=h1, start_column=c_team, end_row=h2, end_column=c_team + 5)
+        ws.merge_cells(start_row=h1, start_column=c_team, end_row=h1, end_column=c_team + 5)
+        ws.cell(h2, c_team, "Team Status")
+        ws.merge_cells(start_row=h2, start_column=c_team, end_row=h2, end_column=c_team + 5)
 
         ws.cell(h1, c_loc, "Location")
         ws.merge_cells(start_row=h1, start_column=c_loc, end_row=h1, end_column=c_loc + 1)
@@ -462,7 +475,9 @@ def build_daily_report_workbook(data: dict) -> bytes:
         ws.merge_cells(start_row=h1, start_column=c_avg, end_row=h3, end_column=c_avg)
 
         ws.cell(h1, c_sku, "Execution Purchase outlet By SKU")
-        ws.merge_cells(start_row=h1, start_column=c_sku, end_row=h2, end_column=total_cols)
+        ws.merge_cells(start_row=h1, start_column=c_sku, end_row=h1, end_column=total_cols)
+        ws.cell(h2, c_sku, "SKU Availability (1 per Outlet)")
+        ws.merge_cells(start_row=h2, start_column=c_sku, end_row=h2, end_column=total_cols)
 
         sub_headers = ["SA", "SA WS", "Commando", "SA Leader", "AL", "Active", "District", "Commune"]
         for offset, label in enumerate(sub_headers, start=c_team):
@@ -473,14 +488,24 @@ def build_daily_report_workbook(data: dict) -> bytes:
         for r_idx in (h1, h2, h3):
             for c_idx in range(1, total_cols + 1):
                 cell = ws.cell(r_idx, c_idx)
-                cell.fill = header_fill if r_idx == h1 else sub_fill
-                cell.font = white_bold if r_idx == h1 else dark_bold
+                is_tall_dark = c_idx <= lead_cols or c_idx in (c_visits, c_avg)
+                if r_idx == h1 or is_tall_dark:
+                    cell.fill = header_fill
+                    cell.font = white_bold
+                elif r_idx == h2:
+                    cell.fill = sub_fill
+                    cell.font = green_bold
+                else:
+                    cell.fill = col_fill
+                    cell.font = dark_bold
                 cell.alignment = center
                 cell.border = border
 
         data_start = h3 + 1
         cur = data_start
+        col_maxes: dict[int, float] = {c_idx: 0.0 for c_idx in range(c_team, total_cols + 1)}
         for item in rows:
+            ws.row_dimensions[cur].height = 20
             lead_vals = [item["region"], item.get("dealer", "")] if include_dealer else [item["region"]]
             vals = [
                 *lead_vals,
@@ -492,23 +517,37 @@ def build_daily_report_workbook(data: dict) -> bytes:
                 cell = ws.cell(cur, c_idx, val)
                 cell.border = border
                 cell.alignment = center
+                if c_idx <= lead_cols:
+                    cell.fill = lead_fill
+                    cell.font = dark_bold
+                else:
+                    num_val = float(val or 0)
+                    if num_val > col_maxes[c_idx]:
+                        col_maxes[c_idx] = num_val
+                    cell.font = value_font if num_val > 0 else zero_font
             cur += 1
 
         data_end = cur - 1
         if data_end >= data_start:
-            rule = DataBarRule(
-                start_type="num",
-                start_value=0,
-                end_type="max",
-                color="EF4444",
-                showValue=True,
-                minLength=0,
-                maxLength=100,
-            )
+            # Apply red data bars ONLY to columns with col_max > 0 so all-zero columns stay clean white.
             for c_idx in range(c_team, total_cols + 1):
+                col_max = col_maxes[c_idx]
+                if col_max <= 0:
+                    continue
+                rule = DataBarRule(
+                    start_type="num",
+                    start_value=0,
+                    end_type="num",
+                    end_value=col_max,
+                    color="EF4444",
+                    showValue=True,
+                    minLength=0,
+                    maxLength=100,
+                )
                 col_ltr = get_column_letter(c_idx)
                 ws.conditional_formatting.add(f"{col_ltr}{data_start}:{col_ltr}{data_end}", rule)
 
+        ws.row_dimensions[cur].height = 22
         tot_lead = ["Grand Total", ""] if include_dealer else ["Grand Total"]
         tot_vals = [
             *tot_lead,
@@ -521,16 +560,16 @@ def build_daily_report_workbook(data: dict) -> bytes:
             cell = ws.cell(cur, c_idx, val)
             cell.fill = total_fill
             cell.font = dark_bold
-            cell.border = border
+            cell.border = total_border
             cell.alignment = center
 
-        ws.column_dimensions["A"].width = 14
+        ws.column_dimensions["A"].width = 13
         if include_dealer:
-            ws.column_dimensions["B"].width = 12
+            ws.column_dimensions["B"].width = 13
         for c_idx in range(c_team, c_sku):
-            ws.column_dimensions[get_column_letter(c_idx)].width = 12
+            ws.column_dimensions[get_column_letter(c_idx)].width = 11.5
         for c_idx in range(c_sku, total_cols + 1):
-            ws.column_dimensions[get_column_letter(c_idx)].width = 16
+            ws.column_dimensions[get_column_letter(c_idx)].width = 15.5
         ws.freeze_panes = f"{get_column_letter(c_team)}{data_start}"
 
     populate_sheet(ws_region, "Daily Sales Report", data["regions"], data["regions_total"], include_dealer=False)
