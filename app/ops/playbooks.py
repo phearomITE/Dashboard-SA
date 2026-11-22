@@ -31,31 +31,31 @@ def classify_playbook(component: str, error_text: str) -> tuple[str, str]:
     if any(k in msg for k in ("queuepool", "remaining connection slots", "too many clients", "connection timed out", "server closed the connection", "ssl syscall error", "operationalerror")):
         return (
             "db_pool_recovery",
-            "PostgreSQL connection pool exhaustion or dropped DB connection.",
+            "ការតភ្ជាប់ Database ពេញ ឬដាច់ការតភ្ជាប់ (PostgreSQL connection pool exhaustion / dropped connection).",
         )
     if component == "geo" or any(k in msg for k in ("blank province", "blank district", "blank commune", "zero distance", "leg_km")):
         return (
             "geo_and_distance_repair",
-            "Check-in pins missing Province/District/Commune or having zero leg distance.",
+            "ទិន្នន័យ Check-in ខ្វះ ខេត្ត/ស្រុក/ឃុំ ឬ Distance = 0 (Missing Province/District/Commune or zero distance).",
         )
     if component == "telethon" or "missed check-in" in msg or "polling conflict" in msg or "polling stalled" in msg:
         return (
             "telethon_gap_recovery",
-            "Transient Telegram polling interruption or missed group history gap.",
+            "បាត់ការតភ្ជាប់ Telegram បណ្ដោះអាសន្ន ឬខកខានទាញទិន្នន័យ (Telegram polling interruption / history gap).",
         )
     if component == "osrm" or "osrm" in msg or "road-route" in msg:
         return (
             "osrm_route_fallback",
-            "External OSRM road routing request timed out or returned non-200.",
+            "ប្រព័ន្ធគណនាចម្ងាយផ្លូវ OSRM យឺត ឬដាច់បណ្ដោះអាសន្ន (OSRM road routing timeout).",
         )
     if component == "dashboard_api" and any(k in msg for k in ("timeout", "cache", "stale")):
         return (
             "api_cache_reset",
-            "Dashboard API cache or request contention.",
+            "បញ្ហា Cache ឬសំណើរ Dashboard API យឺត (Dashboard API cache or burst contention).",
         )
     return (
         "escalate_unknown",
-        "Unclassified runtime error requiring operator review.",
+        "បញ្ហាថ្មីដែលមិនទាន់មានក្នុងប្រព័ន្ធជួសជុលស្វ័យប្រវត្តិ — ត្រូវការការត្រួតពិនិត្យ (Unclassified runtime error).",
     )
 
 

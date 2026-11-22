@@ -2860,23 +2860,27 @@ async def resume_bot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 async def set_error_topic(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Bind the current Telegram forum topic (SA_Controll -> Detect Error) for Hermes AI alerts."""
-    if not await claim_command(update, context, "set_error_topic"):
+    if not claim_command(update, context, "set_error_topic"):
         return
     message = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
     if message is None or chat is None or user is None:
         return
-    if not is_global_manager(user.id) and not is_any_controller(user.id):
-        await safe_reply(update, context, "❌ Only controllers or administrators can configure the Hermes Detect Error topic.")
+    uid = int(user.id)
+    controller_ids = {c.user_id for items in CONTROLLERS_BY_REGION.values() for c in items}
+    allowed = uid in GLOBAL_MANAGEMENT_USER_IDS or uid in controller_ids
+    if not allowed and not is_private_chat(update):
+        allowed = await is_group_admin(update, context)
+    if not allowed:
+        await safe_reply(update, context, "❌ មានតែ Admin ឬ Controller ប៉ុណ្ណោះដែលអាចកំណត់ Topic នេះបាន (Only administrators or controllers can set this topic).")
         return
     if not is_group_chat_id(chat.id):
-        await safe_reply(update, context, "❌ Run /set_error_topic inside the Detect Error topic of SA_Controll.")
+        await safe_reply(update, context, "❌ សូមប្រើ /set_error_topic នៅក្នុង Topic Detect Error នៃក្រុម SA_Controll។")
         return
     thread_id = getattr(message, "message_thread_id", None)
     db = SessionLocal()
     try:
-        from app.database.models import MonitoringPreferences
         prefs = db.get(MonitoringPreferences, 1)
         if prefs is None:
             prefs = MonitoringPreferences(id=1, controller_alert_group_id=chat.id)
@@ -2891,19 +2895,19 @@ async def set_error_topic(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     await safe_reply(
         update,
         context,
-        f"✅ <b>Hermes AI Detect Error topic bound!</b>\n\n"
-        f"Group: <code>{chat.id}</code>\n"
-        f"Topic ID: <code>{thread_id or 'Main chat'}</code>\n"
-        "All 🔴 Error Detected & 🟢 Restored self-healing reports will now be delivered here.",
+        f"✅ <b>បានភ្ជាប់ Topic Detect Error រួចរាល់! (Hermes AI Topic Bound)</b>\n\n"
+        f"ក្រុម (Group): <code>{chat.id}</code>\n"
+        f"លេខ Topic (Topic ID): <code>{thread_id or 'Main chat'}</code>\n"
+        "រាល់ការជូនដំណឹង 🔴 រកឃើញបញ្ហា និង 🟢 ជួសជុលរួចរាល់ នឹងផ្ញើមកទីនេះដោយស្វ័យប្រវត្តិ។",
         parse_mode="HTML",
     )
 
 
 async def hermes_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Reply with Hermes AI Ops Agent live health and Second Brain incident memory summary."""
-    if not await claim_command(update, context, "hermes_status"):
+    if not claim_command(update, context, "hermes_status"):
         return
-    from app.database.models import IncidentMemory, MonitoringPreferences
+    from app.database.models import IncidentMemory
     from app.ops.hermes_agent import hermes_agent
 
     db = SessionLocal()
@@ -2918,15 +2922,15 @@ async def hermes_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         db.close()
 
     lines = [
-        "🧠 <b>Hermes AI Ops Agent Status</b>",
-        f"State: <b>{escape(hermes_agent.current_state.upper())}</b>",
-        f"Auto-Heal: <b>{'ON' if auto_heal else 'OFF'}</b>",
-        f"Detect Error Topic ID: <code>{topic_id or 'Not bound (send /set_error_topic)'}</code>",
-        f"Second Brain Memory: <b>{total}</b> pattern(s) · <b>{healed}</b> auto-healed",
+        "🧠 <b>ស្ថានភាព Hermes AI Ops Agent</b>",
+        f"ស្ថានភាព (State): <b>{escape(hermes_agent.current_state.upper())}</b>",
+        f"ជួសជុលដោយស្វ័យប្រវត្តិ (Auto-Heal): <b>{'បើក (ON)' if auto_heal else 'បិទ (OFF)'}</b>",
+        f"Detect Error Topic ID: <code>{topic_id or 'មិនទាន់ភ្ជាប់ (ផ្ញើ /set_error_topic)'}</code>",
+        f"ប្រព័ន្ធចងចាំ (Second Brain): <b>{total}</b> ករណី · ជួសជុលស្វ័យប្រវត្តិ <b>{healed}</b>",
     ]
     if latest is not None:
         lines.append(
-            f"Latest: [{escape(latest.component)}] {escape(latest.status)} "
+            f"ករណីចុងក្រោយ (Latest): [{escape(latest.component)}] {escape(latest.status)} "
             f"({latest.occurrence_count}× · {escape(latest.playbook_name)})"
         )
     await safe_reply(update, context, "\n".join(lines), parse_mode="HTML")

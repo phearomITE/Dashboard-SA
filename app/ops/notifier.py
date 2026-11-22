@@ -48,14 +48,14 @@ def format_detected_message(
     icon = "🔴" if severity in ("error", "critical") else "🟠"
     stamp = detected_at.strftime("%H:%M ICT · %d/%m/%Y")
     return "\n".join([
-        f"{icon} <b>Hermes AI · Error Detected — {escape(component)}</b>",
+        f"{icon} <b>ប្រព័ន្ធរកឃើញបញ្ហា · Hermes AI — {escape(component)}</b>",
         "",
-        f"<b>Detected:</b> {escape(stamp)}",
-        f"<b>Symptoms:</b> {escape(sanitize_text(symptoms, 260))}",
-        f"<b>Investigation:</b> {escape(sanitize_text(investigation, 260))}",
-        f"<b>Cause:</b> {escape(sanitize_text(cause, 240))}",
-        f"<b>Second Brain:</b> {escape(sanitize_text(memory_note, 200))}",
-        f"<b>Next action:</b> {escape(sanitize_text(next_action, 220))}",
+        f"<b>ម៉ោងរកឃើញ (Detected):</b> {escape(stamp)}",
+        f"<b>រោគសញ្ញា (Symptoms):</b> {escape(sanitize_text(symptoms, 260))}",
+        f"<b>ការស៊ើបអង្កេត (Investigation):</b> {escape(sanitize_text(investigation, 260))}",
+        f"<b>មូលហេតុ (Cause):</b> {escape(sanitize_text(cause, 240))}",
+        f"<b>ប្រព័ន្ធចងចាំ (Second Brain):</b> {escape(sanitize_text(memory_note, 200))}",
+        f"<b>ជំហានបន្ទាប់ (Next action):</b> {escape(sanitize_text(next_action, 220))}",
     ])
 
 
@@ -71,13 +71,13 @@ def format_restored_message(
 ) -> str:
     stamp = recovered_at.strftime("%H:%M ICT · %d/%m/%Y")
     return "\n".join([
-        f"🟢 <b>Hermes AI · Restored — {escape(component)}</b>",
+        f"🟢 <b>ប្រព័ន្ធបានជួសជុលរួចរាល់ · Hermes AI — {escape(component)}</b>",
         "",
-        f"<b>Recovered:</b> {escape(stamp)} ({recovery_seconds:.1f}s)",
-        f"<b>Resolution:</b> {escape(sanitize_text(resolution, 280))}",
-        f"<b>Verification:</b> {escape(sanitize_text(verification, 240))}",
-        f"<b>Follow-up:</b> {escape(sanitize_text(follow_up, 240))}",
-        f"<b>Memory count:</b> Recorded ({occurrence_count}× seen)",
+        f"<b>ម៉ោងដំណើរការឡើងវិញ (Recovered):</b> {escape(stamp)} ({recovery_seconds:.1f}s)",
+        f"<b>ការដោះស្រាយ (Resolution):</b> {escape(sanitize_text(resolution, 280))}",
+        f"<b>ការផ្ទៀងផ្ទាត់ (Verification):</b> {escape(sanitize_text(verification, 240))}",
+        f"<b>ការតាមដានបន្ត (Follow-up):</b> {escape(sanitize_text(follow_up, 240))}",
+        f"<b>កំណត់ត្រាចងចាំ (Memory):</b> បានរក្សាទុកក្នុងប្រព័ន្ធចងចាំ (កើតឡើង {occurrence_count} ដង)",
     ])
 
 
