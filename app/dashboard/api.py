@@ -378,8 +378,12 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
                         all_coords.extend(seg_coords[1:])
                     else:
                         all_coords.extend(seg_coords)
-                    for leg in route_obj.get("legs") or []:
-                        all_legs_km.append(round(float(leg.get("distance", 0.0)) / 1000.0, 2))
+                    for leg_idx, leg in enumerate(route_obj.get("legs") or []):
+                        road_km = float(leg.get("distance", 0.0)) / 1000.0
+                        if road_km < 0.01 and leg_idx + 1 < len(chunk):
+                            from app.services.map_geography import distance_km as _geo_dist_km
+                            road_km = max(road_km, _geo_dist_km(chunk[leg_idx], chunk[leg_idx + 1]))
+                        all_legs_km.append(max(0.01, round(road_km, 2)))
                     idx += chunk_size - 1
         except Exception:
             return {"available": False, "legs_km": [], "total_km": None, "coordinates": []}

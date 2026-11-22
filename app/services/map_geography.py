@@ -34,14 +34,57 @@ def in_ring(x, y, ring):
     return inside
 
 
+@lru_cache(maxsize=1)
+def _all_communes():
+    with gzip.open(BOUNDARIES, "rt", encoding="utf-8") as stream:
+        data = json.load(stream)
+    return data["communes"]
+
+
+def _nearest_commune(lat, lon, cells):
+    cx, cy = floor(lon * 10), floor(lat * 10)
+    best_row = None
+    best_dist_sq = float("inf")
+    seen_codes = set()
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for _bounds, rings, row in cells.get((cx + dx, cy + dy), ()):
+                code = row.get("code")
+                if code in seen_codes:
+                    continue
+                seen_codes.add(code)
+                for px, py in rings[0]:
+                    d2 = (px - lon) ** 2 + (py - lat) ** 2
+                    if d2 < best_dist_sq:
+                        best_dist_sq = d2
+                        best_row = row
+    if best_row is not None:
+        return tuple(best_row["names"])
+    # Fallback across all Cambodia communes by centroid distance so no pin is left blank.
+    for row in _all_communes():
+        center = row.get("center")
+        if not center or len(center) < 2:
+            continue
+        d2 = (center[0] - lon) ** 2 + (center[1] - lat) ** 2
+        if d2 < best_dist_sq:
+            best_dist_sq = d2
+            best_row = row
+    if best_row is not None:
+        return tuple(best_row["names"])
+    return None, None, None
+
+
 @lru_cache(maxsize=8192)
 def administrative_area(lat, lon):
+    if lat is None or lon is None:
+        return None, None, None
+    lat_f, lon_f = float(lat), float(lon)
     cells, _ = boundary_index()
-    for (west, south, east, north), rings, row in cells.get((floor(lon*10), floor(lat*10)), ()):
-        if west <= lon <= east and south <= lat <= north and in_ring(lon, lat, rings[0]):
-            if not any(in_ring(lon, lat, hole) for hole in rings[1:]):
+    for (west, south, east, north), rings, row in cells.get((floor(lon_f * 10), floor(lat_f * 10)), ()):
+        if west <= lon_f <= east and south <= lat_f <= north and in_ring(lon_f, lat_f, rings[0]):
+            if not any(in_ring(lon_f, lat_f, hole) for hole in rings[1:]):
                 return tuple(row["names"])
-    return None, None, None
+    return _nearest_commune(lat_f, lon_f, cells)
 
 
 def distance_km(start, end):

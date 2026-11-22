@@ -46,7 +46,7 @@ const routeKm=computed(()=>{
 const filters=reactive({region:'',dealer:'',province:'',district:'',commune:''})
 const fields=[['region','Region'],['dealer','Dealer'],['province','Province'],['district','District'],['commune','Commune']]
 const scope=p=>JSON.stringify([p.region,p.dealer])
-const km=value=>value==null?'—':value.toLocaleString(undefined,{minimumFractionDigits:1,maximumFractionDigits:2})+' km'
+const km=value=>value==null?'—':Number(value).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})+' km'
 const unique=values=>[...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}))
 const originByScope=computed(()=>new Map(dealers.value.map(d=>[scope(d),d])))
 function options(key){
@@ -98,8 +98,15 @@ const detailRows=computed(()=>{
 })
 function detailDistanceKm(p){
   const rr=roadRoutes.value[scope(p)]
-  if(rr&&rr.available&&rr.legByEventId?.[p.id]!=null)return Number(rr.legByEventId[p.id])
-  return p.leg_km!=null?Number(p.leg_km):null
+  if(rr&&rr.available&&rr.legByEventId?.[p.id]!=null){
+    const v=Number(rr.legByEventId[p.id])
+    return v>0?v:0.01
+  }
+  if(p.leg_km!=null){
+    const v=Number(p.leg_km)
+    return v>0?v:0.01
+  }
+  return null
 }
 function exportCheckInDetailCsv(){
   const header=['Date','group','employeeId','name','latitude','longitude','isOutlet','province','district','commune','distanceKm']

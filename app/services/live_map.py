@@ -31,7 +31,7 @@ def route_distances(pins, origin):
     previous = (origin.lat, origin.lon) if origin else None
     for pin in pins:
         point = pin.lat, pin.lon
-        leg = round(distance_km(previous, point), 4) if previous else None
+        leg = max(0.01, round(distance_km(previous, point), 2)) if previous else None
         if pin.leg_km != leg:
             pin.leg_km = leg
         previous = point
@@ -60,7 +60,7 @@ def map_day(db, day=None, *, from_date=None, to_date=None):
     stamp = func.coalesce(PinHistory.event_at, PinHistory.pinned_at)
     pins = db.query(PinHistory).filter(PinHistory.group_id < 0, stamp >= start, stamp < end).order_by(stamp, PinHistory.id).all()
     origins = {(d.region, d.dealer): d for d in db.query(DealerLocation)}
-    legacy_ids = {p.telegram_user_id for p in pins if not p.geo_checked}
+    legacy_ids = {p.telegram_user_id for p in pins if not p.geo_checked or not p.province or not p.district or not p.commune}
     members = {(u.telegram_user_id, u.group_id): u for u in db.query(SAUser).filter(SAUser.telegram_user_id.in_(legacy_ids))} if legacy_ids else {}
 
     roster_scope = {
@@ -94,7 +94,7 @@ def map_day(db, day=None, *, from_date=None, to_date=None):
     routes = defaultdict(list)
     routes_by_day = defaultdict(list)
     for pin in pins:
-        if not pin.geo_checked:
+        if not pin.geo_checked or not pin.province or not pin.district or not pin.commune:
             enrich_pin(pin, members.get((pin.telegram_user_id, pin.group_id)))
         routes[pin.telegram_user_id, pin.region, pin.dealer].append(pin)
         pin_dt = pin.event_at or pin.pinned_at
