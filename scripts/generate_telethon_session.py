@@ -6,17 +6,26 @@ Run:
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
-import sys
-
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
 
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 
-from app.core.config import get_settings
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _read_env(env_path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not env_path.is_file():
+        return values
+    for raw in env_path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        values[k.strip()] = v.strip().strip('"').strip("'")
+    return values
 
 
 def _upsert_env_value(env_path: Path, key: str, value: str) -> None:
@@ -35,9 +44,22 @@ def _upsert_env_value(env_path: Path, key: str, value: str) -> None:
 
 
 async def main() -> None:
-    cfg = get_settings()
-    api_id = cfg.effective_telethon_api_id
-    api_hash = cfg.effective_telethon_api_hash
+    env_path = ROOT / ".env"
+    env_vals = _read_env(env_path)
+    api_id = (
+        os.environ.get("TELETHON_API_ID")
+        or os.environ.get("TELEGRAM_API_ID")
+        or env_vals.get("TELETHON_API_ID")
+        or env_vals.get("TELEGRAM_API_ID")
+        or ""
+    ).strip()
+    api_hash = (
+        os.environ.get("TELETHON_API_HASH")
+        or os.environ.get("TELEGRAM_API_HASH")
+        or env_vals.get("TELETHON_API_HASH")
+        or env_vals.get("TELEGRAM_API_HASH")
+        or ""
+    ).strip()
     if not api_id or not api_hash:
         raise SystemExit(
             "Set TELETHON_API_ID (or TELEGRAM_API_ID) and TELETHON_API_HASH (or TELEGRAM_API_HASH) in .env first."
@@ -48,7 +70,6 @@ async def main() -> None:
     async with TelegramClient(StringSession(), int(api_id), api_hash) as client:
         session_str = client.session.save()
 
-    env_path = ROOT / ".env"
     _upsert_env_value(env_path, "TELETHON_API_ID", str(api_id))
     _upsert_env_value(env_path, "TELETHON_API_HASH", api_hash)
     _upsert_env_value(env_path, "TELETHON_STRING_SESSION", session_str)
