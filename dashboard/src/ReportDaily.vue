@@ -114,12 +114,16 @@ const metricFields = ['sa', 'sa_ws', 'commando', 'sa_leader', 'al', 'active', 'd
 
 function computeMaxes(rows) {
   const maxes = {}
-  for (const f of metricFields) {
-    maxes[f] = Math.max(1, ...rows.map(r => Number(r[f] || 0)))
-  }
-  for (const k of skus.value) {
-    maxes['sku:' + k] = Math.max(1, ...rows.map(r => Number(r.skus?.[k] || 0)))
-  }
+  const teamFields = ['sa', 'sa_ws', 'commando', 'sa_leader', 'al', 'active']
+  const locFields = ['district', 'commune']
+  const teamMax = Math.max(1, ...rows.flatMap(r => teamFields.map(f => Number(r[f] || 0))))
+  const locMax = Math.max(1, ...rows.flatMap(r => locFields.map(f => Number(r[f] || 0))))
+  const skuMax = Math.max(1, ...rows.flatMap(r => skus.value.map(k => Number(r.skus?.[k] || 0))))
+  for (const f of teamFields) maxes[f] = teamMax
+  for (const f of locFields) maxes[f] = locMax
+  maxes.outlets_visit = Math.max(1, ...rows.map(r => Number(r.outlets_visit || 0)))
+  maxes.avg_outlets_visit = Math.max(1, ...rows.map(r => Number(r.avg_outlets_visit || 0)))
+  for (const k of skus.value) maxes['sku:' + k] = skuMax
   return maxes
 }
 

@@ -529,23 +529,31 @@ def build_daily_report_workbook(data: dict) -> bytes:
 
         data_end = cur - 1
         if data_end >= data_start:
-            # Apply red data bars ONLY to columns with col_max > 0 so all-zero columns stay clean white.
-            for c_idx in range(c_team, total_cols + 1):
-                col_max = col_maxes[c_idx]
-                if col_max <= 0:
+            # Use shared group scales so identical values (e.g. 1 vs 1 across SKU columns)
+            # always render with the exact same bar width, and all-zero groups stay clean white.
+            groups = [
+                (c_team, c_team + 5),       # Sales Team (SA..Active)
+                (c_loc, c_loc + 1),         # Location (District, Commune)
+                (c_visits, c_visits),       # # Outlets Visit
+                (c_avg, c_avg),             # Average # of Outlets Visit
+                (c_sku, total_cols),        # All 24 SKU columns share one scale
+            ]
+            for start_c, end_c in groups:
+                group_max = max((col_maxes[c] for c in range(start_c, end_c + 1)), default=0.0)
+                if group_max <= 0:
                     continue
                 rule = DataBarRule(
                     start_type="num",
                     start_value=0,
                     end_type="num",
-                    end_value=col_max,
+                    end_value=group_max,
                     color="EF4444",
                     showValue=True,
                     minLength=0,
                     maxLength=100,
                 )
-                col_ltr = get_column_letter(c_idx)
-                ws.conditional_formatting.add(f"{col_ltr}{data_start}:{col_ltr}{data_end}", rule)
+                rng = f"{get_column_letter(start_c)}{data_start}:{get_column_letter(end_c)}{data_end}"
+                ws.conditional_formatting.add(rng, rule)
 
         ws.row_dimensions[cur].height = 22
         tot_lead = ["Grand Total", ""] if include_dealer else ["Grand Total"]
