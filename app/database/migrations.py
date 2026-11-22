@@ -48,8 +48,29 @@ def _apply_employee_id_migration() -> None:
             )
 
 
+def _apply_hermes_migration() -> None:
+    """Add Hermes AI Agent columns on monitoring_preferences in a minimal transaction."""
+    with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            conn.execute(text("SET LOCAL lock_timeout = '5000ms'"))
+        cols = _columns(conn, "monitoring_preferences")
+        if cols:
+            if "hermes_enabled" not in cols:
+                conn.execute(text("ALTER TABLE monitoring_preferences ADD COLUMN hermes_enabled BOOLEAN NOT NULL DEFAULT TRUE"))
+            if "hermes_auto_heal" not in cols:
+                conn.execute(text("ALTER TABLE monitoring_preferences ADD COLUMN hermes_auto_heal BOOLEAN NOT NULL DEFAULT TRUE"))
+            if "hermes_error_topic_id" not in cols:
+                conn.execute(text("ALTER TABLE monitoring_preferences ADD COLUMN hermes_error_topic_id BIGINT"))
+        if "applied_sa_masters" in inspect(conn).get_table_names():
+            conn.execute(
+                text("INSERT INTO applied_sa_masters (version) VALUES ('schema-2026-11-22-hermes-ops') ON CONFLICT DO NOTHING")
+            )
+
+
 def add_missing_columns() -> None:
     has_2026_11_17 = False
+    has_2026_11_18 = False
+    has_hermes = False
     try:
         with engine.connect() as chk:
             versions = {
@@ -57,18 +78,24 @@ def add_missing_columns() -> None:
                 for row in chk.execute(
                     text(
                         "SELECT version FROM applied_sa_masters "
-                        "WHERE version IN ('schema-2026-11-17', 'schema-2026-11-18-employee-id')"
+                        "WHERE version IN ('schema-2026-11-17', 'schema-2026-11-18-employee-id', 'schema-2026-11-22-hermes-ops')"
                     )
                 ).fetchall()
             }
-            if "schema-2026-11-18-employee-id" in versions:
-                return
             has_2026_11_17 = "schema-2026-11-17" in versions
+            has_2026_11_18 = "schema-2026-11-18-employee-id" in versions
+            has_hermes = "schema-2026-11-22-hermes-ops" in versions
     except Exception:
         pass
 
+    if has_2026_11_18 and has_hermes:
+        return
+    if has_2026_11_18:
+        _apply_hermes_migration()
+        return
     if has_2026_11_17:
         _apply_employee_id_migration()
+        _apply_hermes_migration()
         return
 
     inspector = inspect(engine)

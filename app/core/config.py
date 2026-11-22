@@ -112,6 +112,11 @@ class Settings(BaseSettings):
     SKIP_CAMBODIA_HOLIDAYS: bool = True
     EXTRA_HOLIDAY_DATES: str = ""
 
+    HERMES_ENABLED: bool = True
+    HERMES_AUTO_HEAL: bool = True
+    HERMES_WATCHDOG_SECONDS: int = 60
+    HERMES_ERROR_TOPIC_ID: int | None = None
+
     # Ignore legacy .env keys from earlier releases and accept UTF-8 files
     # safely after Windows PowerShell rewrites them.
     model_config = SettingsConfigDict(

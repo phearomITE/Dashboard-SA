@@ -61,6 +61,8 @@ def snapshot(db, online, preview):
     controllers.extend(dict(name=c.name, telegram_id=str(c.user_id), username=c.username, scope=c.group_code, regional=False)
                        for c in db.query(ControllerGroupAssignment).order_by(ControllerGroupAssignment.group_code))
     settings_obj = get_settings()
+    from app.database.models import IncidentMemory
+    from app.ops.hermes_agent import hermes_agent
     from app.services.khmer_holidays import db_holiday_name, list_holidays_from_db
     holidays_list = list_holidays_from_db(
         db,
@@ -68,6 +70,48 @@ def snapshot(db, online, preview):
         extra_holidays_csv=settings_obj.EXTRA_HOLIDAY_DATES,
     )
     today_holiday = db_holiday_name(db, now, extra_holidays_csv=settings_obj.EXTRA_HOLIDAY_DATES)
+    incidents = (
+        db.query(IncidentMemory)
+        .order_by(IncidentMemory.detected_at.desc(), IncidentMemory.id.desc())
+        .limit(50)
+        .all()
+    )
+    healed_rows = [r for r in incidents if r.auto_healed]
+    avg_recovery = (
+        round(sum(float(r.recovery_seconds or 0.0) for r in healed_rows) / len(healed_rows), 1)
+        if healed_rows
+        else 0.0
+    )
+    hermes_info = dict(
+        state=hermes_agent.current_state,
+        enabled=bool(prefs.hermes_enabled) if (prefs and prefs.hermes_enabled is not None) else settings_obj.HERMES_ENABLED,
+        auto_heal=bool(prefs.hermes_auto_heal) if (prefs and prefs.hermes_auto_heal is not None) else settings_obj.HERMES_AUTO_HEAL,
+        error_topic_id=str(prefs.hermes_error_topic_id) if (prefs and prefs.hermes_error_topic_id) else (str(settings_obj.HERMES_ERROR_TOPIC_ID) if settings_obj.HERMES_ERROR_TOPIC_ID else ""),
+        last_watchdog_at=hermes_agent.last_watchdog_at.isoformat() if hermes_agent.last_watchdog_at else None,
+        total_patterns=len(incidents),
+        auto_healed_count=sum(int(r.occurrence_count or 1) for r in healed_rows),
+        avg_recovery_seconds=avg_recovery,
+        incidents=[
+            dict(
+                id=r.id,
+                signature=r.error_signature,
+                component=r.component,
+                severity=r.severity,
+                symptoms=r.symptoms,
+                root_cause=r.root_cause,
+                playbook=r.playbook_name,
+                resolution=r.resolution_steps or "",
+                status=r.status,
+                occurrences=r.occurrence_count,
+                auto_healed=bool(r.auto_healed),
+                recovery_seconds=r.recovery_seconds,
+                verified_checks=r.verified_checks,
+                detected_at=r.detected_at.isoformat() if r.detected_at else None,
+                resolved_at=r.resolved_at.isoformat() if r.resolved_at else None,
+            )
+            for r in incidents
+        ],
+    )
     return dict(now=now, master_date=None if preview else "2026-11-14", timezone=settings_obj.APP_TIMEZONE, online=online, preview=preview,
                 alerts_enabled=prefs is None or prefs.alerts_enabled,
                 bot_paused_until=bot_paused_until,
@@ -75,6 +119,7 @@ def snapshot(db, online, preview):
                 controller_alerts_enabled=prefs is None or prefs.controller_alerts_enabled,
                 controller_alert_group_id=str(prefs.controller_alert_group_id if prefs and prefs.controller_alert_group_id else -1004464440125),
                 telethon_configured=telethon_is_configured(),
+                hermes=hermes_info,
                 bot_rules=dict(
                     tracking_mode="24/7 (Mon–Sun, including weekends & public holidays)",
                     miss_alert_days="Monday – Friday (excludes Cambodia public holidays)",

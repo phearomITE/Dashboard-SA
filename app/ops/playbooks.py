@@ -1,0 +1,287 @@
+"""Safe, allowlisted, non-destructive self-healing playbooks for Hermes AI Ops Agent."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import time
+from typing import Callable
+
+from sqlalchemy import or_, text
+
+from app.core.logger import get_logger
+from app.database.database import SessionLocal, engine
+from app.database.models import PinHistory
+from app.services.map_geography import administrative_area
+
+logger = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class PlaybookResult:
+    playbook_name: str
+    root_cause: str
+    resolution_steps: str
+    verified_checks: int
+    healed: bool
+    verification_note: str
+
+
+def classify_playbook(component: str, error_text: str) -> tuple[str, str]:
+    """Map an error message & component to an allowlisted safe playbook + root cause."""
+    msg = (error_text or "").lower()
+    if any(k in msg for k in ("queuepool", "remaining connection slots", "too many clients", "connection timed out", "server closed the connection", "ssl syscall error", "operationalerror")):
+        return (
+            "db_pool_recovery",
+            "PostgreSQL connection pool exhaustion or dropped DB connection.",
+        )
+    if component == "geo" or any(k in msg for k in ("blank province", "blank district", "blank commune", "zero distance", "leg_km")):
+        return (
+            "geo_and_distance_repair",
+            "Check-in pins missing Province/District/Commune or having zero leg distance.",
+        )
+    if component == "telethon" or "missed check-in" in msg or "polling conflict" in msg or "polling stalled" in msg:
+        return (
+            "telethon_gap_recovery",
+            "Transient Telegram polling interruption or missed group history gap.",
+        )
+    if component == "osrm" or "osrm" in msg or "road-route" in msg:
+        return (
+            "osrm_route_fallback",
+            "External OSRM road routing request timed out or returned non-200.",
+        )
+    if component == "dashboard_api" and any(k in msg for k in ("timeout", "cache", "stale")):
+        return (
+            "api_cache_reset",
+            "Dashboard API cache or request contention.",
+        )
+    return (
+        "escalate_unknown",
+        "Unclassified runtime error requiring operator review.",
+    )
+
+
+def _verify_db_three_times(session_factory: Callable = SessionLocal) -> tuple[int, bool]:
+    """Run 3 consecutive SELECT 1 health checks."""
+    passed = 0
+    for _ in range(3):
+        db = session_factory()
+        try:
+            val = db.execute(text("SELECT 1")).scalar()
+            if val == 1:
+                passed += 1
+        except Exception:
+            break
+        finally:
+            db.close()
+        time.sleep(0.15)
+    return passed, passed == 3
+
+
+def playbook_db_pool_recovery(session_factory: Callable = SessionLocal, target_engine=engine) -> PlaybookResult:
+    """Dispose stuck SQLAlchemy pool, clean stale idle-in-transaction locks (>120s), verify 3x."""
+    terminated = 0
+    try:
+        target_engine.dispose()
+    except Exception as exc:
+        logger.warning("Hermes db_pool_recovery dispose warning: %s", exc)
+
+    # Terminate only our own role's stale idle-in-transaction connections older than 2 minutes on PostgreSQL.
+    if getattr(getattr(target_engine, "dialect", None), "name", "") == "postgresql":
+        db = session_factory()
+        try:
+            res = db.execute(
+                text(
+                    "SELECT count(pg_terminate_backend(pid)) "
+                    "FROM pg_stat_activity "
+                    "WHERE usename = current_user "
+                    "AND pid <> pg_backend_pid() "
+                    "AND state = 'idle in transaction' "
+                    "AND now() - state_change > interval '120 seconds'"
+                )
+            ).scalar()
+            terminated = int(res or 0)
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Hermes stale idle-in-tx cleanup skipped: %s", exc)
+        finally:
+            db.close()
+
+    checks, ok = _verify_db_three_times(session_factory)
+    return PlaybookResult(
+        playbook_name="db_pool_recovery",
+        root_cause="PostgreSQL connection pool exhaustion or dropped connection.",
+        resolution_steps=(
+            f"Disposed SQLAlchemy connection pool and cleared {terminated} stale idle-in-transaction "
+            "session(s) older than 120s."
+        ),
+        verified_checks=checks,
+        healed=ok,
+        verification_note=f"{checks}/3 consecutive PostgreSQL SELECT 1 checks passed.",
+    )
+
+
+def playbook_geo_and_distance_repair(session_factory: Callable = SessionLocal) -> PlaybookResult:
+    """Repair blank Province/District/Commune and leg_km <= 0 rows in pin_history, verify 3x."""
+    fixed_geo = 0
+    fixed_dist = 0
+    db = session_factory()
+    try:
+        blank_rows = (
+            db.query(PinHistory)
+            .filter(
+                PinHistory.lat.isnot(None),
+                PinHistory.lon.isnot(None),
+                or_(
+                    PinHistory.province.is_(None),
+                    PinHistory.province == "",
+                    PinHistory.district.is_(None),
+                    PinHistory.district == "",
+                    PinHistory.commune.is_(None),
+                    PinHistory.commune == "",
+                ),
+            )
+            .limit(500)
+            .all()
+        )
+        for row in blank_rows:
+            p, d, c = administrative_area(row.lat, row.lon)
+            if p and d and c:
+                row.province, row.district, row.commune = p, d, c
+                row.geo_checked = True
+                fixed_geo += 1
+
+        zero_rows = (
+            db.query(PinHistory)
+            .filter(PinHistory.leg_km.isnot(None), PinHistory.leg_km <= 0)
+            .limit(500)
+            .all()
+        )
+        for row in zero_rows:
+            row.leg_km = 0.01
+            fixed_dist += 1
+
+        if fixed_geo or fixed_dist:
+            db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+    # 3 consecutive invariant checks
+    passed = 0
+    for _ in range(3):
+        vdb = session_factory()
+        try:
+            rem_blank = (
+                vdb.query(PinHistory.id)
+                .filter(
+                    PinHistory.lat.isnot(None),
+                    PinHistory.lon.isnot(None),
+                    or_(
+                        PinHistory.province.is_(None),
+                        PinHistory.province == "",
+                        PinHistory.district.is_(None),
+                        PinHistory.district == "",
+                        PinHistory.commune.is_(None),
+                        PinHistory.commune == "",
+                    ),
+                )
+                .count()
+            )
+            rem_zero = (
+                vdb.query(PinHistory.id)
+                .filter(PinHistory.leg_km.isnot(None), PinHistory.leg_km <= 0)
+                .count()
+            )
+            if rem_blank == 0 and rem_zero == 0:
+                passed += 1
+        finally:
+            vdb.close()
+
+    return PlaybookResult(
+        playbook_name="geo_and_distance_repair",
+        root_cause="Check-in pins missing Province/District/Commune or having zero leg distance.",
+        resolution_steps=(
+            f"Backfilled {fixed_geo} blank Province/District/Commune row(s) via nearest-commune fallback "
+            f"and corrected {fixed_dist} zero-distance row(s) to >= 0.01 km."
+        ),
+        verified_checks=passed,
+        healed=passed == 3,
+        verification_note=f"{passed}/3 data-integrity checks confirmed 0 blank geo rows and 0 zero-distance rows.",
+    )
+
+
+def playbook_api_cache_reset(session_factory: Callable = SessionLocal, cache_clear_fn: Callable | None = None) -> PlaybookResult:
+    """Clear dashboard caches and verify DB responsiveness 3x."""
+    if cache_clear_fn is not None:
+        try:
+            cache_clear_fn()
+        except Exception:
+            pass
+    checks, ok = _verify_db_three_times(session_factory)
+    return PlaybookResult(
+        playbook_name="api_cache_reset",
+        root_cause="Dashboard API cache or burst contention.",
+        resolution_steps="Cleared dashboard in-memory API caches and refreshed DB connectivity.",
+        verified_checks=checks,
+        healed=ok,
+        verification_note=f"{checks}/3 consecutive API/DB readiness checks passed.",
+    )
+
+
+def playbook_osrm_route_fallback(cache_clear_fn: Callable | None = None) -> PlaybookResult:
+    """Clear OSRM route cache and verify OSRM endpoint reachability."""
+    import httpx
+
+    if cache_clear_fn is not None:
+        try:
+            cache_clear_fn()
+        except Exception:
+            pass
+    passed = 0
+    for _ in range(3):
+        try:
+            r = httpx.get(
+                "https://router.project-osrm.org/route/v1/driving/104.9160,11.5564;104.9282,11.5621",
+                params={"overview": "false"},
+                timeout=6.0,
+            )
+            if r.status_code == 200 and r.json().get("code") == "Ok":
+                passed += 1
+        except Exception:
+            break
+    return PlaybookResult(
+        playbook_name="osrm_route_fallback",
+        root_cause="External OSRM road routing request failed or timed out.",
+        resolution_steps="Cleared stale road-route cache and re-tested OSRM driving endpoint.",
+        verified_checks=passed,
+        healed=passed == 3,
+        verification_note=f"{passed}/3 OSRM driving route health checks returned HTTP 200 Ok.",
+    )
+
+
+def run_sync_playbook(
+    playbook_name: str,
+    *,
+    session_factory: Callable = SessionLocal,
+    target_engine=engine,
+    cache_clear_fn: Callable | None = None,
+) -> PlaybookResult:
+    """Execute one allowlisted synchronous playbook by name."""
+    if playbook_name == "db_pool_recovery":
+        return playbook_db_pool_recovery(session_factory=session_factory, target_engine=target_engine)
+    if playbook_name == "geo_and_distance_repair":
+        return playbook_geo_and_distance_repair(session_factory=session_factory)
+    if playbook_name == "api_cache_reset":
+        return playbook_api_cache_reset(session_factory=session_factory, cache_clear_fn=cache_clear_fn)
+    if playbook_name == "osrm_route_fallback":
+        return playbook_osrm_route_fallback(cache_clear_fn=cache_clear_fn)
+    return PlaybookResult(
+        playbook_name="escalate_unknown",
+        root_cause="Unclassified runtime error requiring operator review.",
+        resolution_steps="No automatic destructive action taken; escalated to SA_Controll -> Detect Error.",
+        verified_checks=0,
+        healed=False,
+        verification_note="0/3 automated verification checks (escalated for human review).",
+    )

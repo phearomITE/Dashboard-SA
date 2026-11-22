@@ -2856,3 +2856,77 @@ async def break_bot_2h(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 async def resume_bot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Resume automatic bot missing-alert behavior immediately."""
     await _handle_bot_break_command(update, context, "resume_bot", 0)
+
+
+async def set_error_topic(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Bind the current Telegram forum topic (SA_Controll -> Detect Error) for Hermes AI alerts."""
+    if not await claim_command(update, context, "set_error_topic"):
+        return
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if message is None or chat is None or user is None:
+        return
+    if not is_global_manager(user.id) and not is_any_controller(user.id):
+        await safe_reply(update, context, "❌ Only controllers or administrators can configure the Hermes Detect Error topic.")
+        return
+    if not is_group_chat_id(chat.id):
+        await safe_reply(update, context, "❌ Run /set_error_topic inside the Detect Error topic of SA_Controll.")
+        return
+    thread_id = getattr(message, "message_thread_id", None)
+    db = SessionLocal()
+    try:
+        from app.database.models import MonitoringPreferences
+        prefs = db.get(MonitoringPreferences, 1)
+        if prefs is None:
+            prefs = MonitoringPreferences(id=1, controller_alert_group_id=chat.id)
+            db.add(prefs)
+        prefs.controller_alert_group_id = chat.id
+        prefs.hermes_error_topic_id = int(thread_id) if thread_id else None
+        prefs.hermes_enabled = True
+        db.commit()
+    finally:
+        db.close()
+
+    await safe_reply(
+        update,
+        context,
+        f"✅ <b>Hermes AI Detect Error topic bound!</b>\n\n"
+        f"Group: <code>{chat.id}</code>\n"
+        f"Topic ID: <code>{thread_id or 'Main chat'}</code>\n"
+        "All 🔴 Error Detected & 🟢 Restored self-healing reports will now be delivered here.",
+        parse_mode="HTML",
+    )
+
+
+async def hermes_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Reply with Hermes AI Ops Agent live health and Second Brain incident memory summary."""
+    if not await claim_command(update, context, "hermes_status"):
+        return
+    from app.database.models import IncidentMemory, MonitoringPreferences
+    from app.ops.hermes_agent import hermes_agent
+
+    db = SessionLocal()
+    try:
+        prefs = db.get(MonitoringPreferences, 1)
+        total = db.query(IncidentMemory).count()
+        healed = db.query(IncidentMemory).filter(IncidentMemory.auto_healed.is_(True)).count()
+        latest = db.query(IncidentMemory).order_by(IncidentMemory.detected_at.desc(), IncidentMemory.id.desc()).first()
+        topic_id = prefs.hermes_error_topic_id if prefs else None
+        auto_heal = prefs.hermes_auto_heal if prefs else True
+    finally:
+        db.close()
+
+    lines = [
+        "🧠 <b>Hermes AI Ops Agent Status</b>",
+        f"State: <b>{escape(hermes_agent.current_state.upper())}</b>",
+        f"Auto-Heal: <b>{'ON' if auto_heal else 'OFF'}</b>",
+        f"Detect Error Topic ID: <code>{topic_id or 'Not bound (send /set_error_topic)'}</code>",
+        f"Second Brain Memory: <b>{total}</b> pattern(s) · <b>{healed}</b> auto-healed",
+    ]
+    if latest is not None:
+        lines.append(
+            f"Latest: [{escape(latest.component)}] {escape(latest.status)} "
+            f"({latest.occurrence_count}× · {escape(latest.playbook_name)})"
+        )
+    await safe_reply(update, context, "\n".join(lines), parse_mode="HTML")

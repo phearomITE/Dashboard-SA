@@ -70,6 +70,40 @@ async function removeHoliday(h){
     if(holidayEditId.value===h.id)cancelHolidayEdit()
   }catch(e){holidayError.value=e.message}finally{holidayBusy.value=false}
 }
+const hermesEnabled=ref(s.data.hermes?.enabled!==false)
+const hermesAutoHeal=ref(s.data.hermes?.auto_heal!==false)
+const hermesTopicId=ref(s.data.hermes?.error_topic_id||'')
+const hermesBusy=ref(false),hermesError=ref(''),hermesSearch=ref('')
+watch(()=>s.data.hermes,h=>{
+  if(!h)return
+  hermesEnabled.value=h.enabled!==false
+  hermesAutoHeal.value=h.auto_heal!==false
+  if(!hermesBusy.value)hermesTopicId.value=h.error_topic_id||''
+})
+const hermesIncidents=computed(()=>{
+  const list=s.data.hermes?.incidents||[]
+  const term=hermesSearch.value.trim().toLowerCase()
+  if(!term)return list
+  return list.filter(i=>[i.component,i.signature,i.root_cause,i.playbook,i.symptoms,i.status].some(v=>String(v||'').toLowerCase().includes(term)))
+})
+async function saveHermesSettings(){
+  const raw=String(hermesTopicId.value||'').trim()
+  if(raw&&!/^\d+$/.test(raw)){hermesError.value='Enter a positive numeric Topic ID (or leave blank and run /set_error_topic in SA_Controll -> Detect Error).';return}
+  hermesBusy.value=true;hermesError.value=''
+  try{
+    await save('hermes/settings','PUT',{enabled:hermesEnabled.value,auto_heal:hermesAutoHeal.value,error_topic_id:raw?Number(raw):null},'Hermes AI Agent settings saved.')
+  }catch(e){hermesError.value=e.message}finally{hermesBusy.value=false}
+}
+async function runHermesCheck(){
+  hermesBusy.value=true;hermesError.value=''
+  try{await save('hermes/check-now','POST',{})}
+  catch(e){hermesError.value=e.message}finally{hermesBusy.value=false}
+}
+async function sendHermesTest(){
+  hermesBusy.value=true;hermesError.value=''
+  try{await save('hermes/test-alert','POST',{})}
+  catch(e){hermesError.value=e.message}finally{hermesBusy.value=false}
+}
 const lists={roster:'roster',groups:'groups',products:'products',controllers:'controllers'}
 const icons={roster:Users,groups:Layers3,products:Boxes,controllers:ShieldCheck}
 const labels={roster:'members',groups:'groups',products:'products',controllers:'assignments'}
@@ -267,6 +301,66 @@ async function submitUploadMaster(){
         <label class="controller-alert-check"><input type="checkbox" v-model="controllerAlertsEnabled">Send controller copies</label>
         <button class="primary" :disabled="settingsBusy">{{settingsBusy?'Saving…':'Save controller alerts'}}</button></form>
       <p v-if="settingsError" class="error-text" role="alert">{{settingsError}}</p><p class="form-hint">The bot must be a member of the destination group. Delivery errors are logged; alerts to SA groups continue.</p>
+    </section>
+    <section class="panel padded settings-panel">
+      <div class="panel-head">
+        <div>
+          <h2>Hermes AI Agent (Auto-Detect, Self-Heal &amp; Second Brain)</h2>
+          <p>Automatically detects errors, executes safe self-healing playbooks, verifies 3×, records learned patterns in PostgreSQL, and alerts <strong>SA_Controll → Detect Error</strong>.</p>
+        </div>
+        <span class="badge" :class="(s.data.hermes?.state||'healthy')==='healthy'?'teal':(s.data.hermes?.state==='healing'?'amber':'gray')"><i></i>{{(s.data.hermes?.state||'healthy').toUpperCase()}}</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:14px">
+        <div style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#f8fafc">
+          <div style="font-size:11px;font-weight:600;color:#64748b;text-transform:uppercase">Learned Patterns</div>
+          <strong style="font-size:20px;color:#0f172a">{{num(s.data.hermes?.total_patterns||0)}}</strong>
+        </div>
+        <div style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#f8fafc">
+          <div style="font-size:11px;font-weight:600;color:#64748b;text-transform:uppercase">Auto-Healed Runs</div>
+          <strong style="font-size:20px;color:#0f5132">{{num(s.data.hermes?.auto_healed_count||0)}}</strong>
+        </div>
+        <div style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#f8fafc">
+          <div style="font-size:11px;font-weight:600;color:#64748b;text-transform:uppercase">Avg Recovery</div>
+          <strong style="font-size:20px;color:#0f172a">{{s.data.hermes?.avg_recovery_seconds||0}}s</strong>
+        </div>
+        <div style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#f8fafc">
+          <div style="font-size:11px;font-weight:600;color:#64748b;text-transform:uppercase">Detect Error Topic</div>
+          <strong style="font-size:15px;color:#0f172a">{{s.data.hermes?.error_topic_id||'Run /set_error_topic'}}</strong>
+        </div>
+      </div>
+      <form class="controller-alert-settings" style="flex-wrap:wrap" @submit.prevent="saveHermesSettings">
+        <label>Detect Error Topic ID <small>(in SA_Controll)</small><input v-model.trim="hermesTopicId" inputmode="numeric" placeholder="e.g. 412 (or send /set_error_topic)"></label>
+        <label class="controller-alert-check"><input type="checkbox" v-model="hermesEnabled">Enable Hermes monitoring</label>
+        <label class="controller-alert-check"><input type="checkbox" v-model="hermesAutoHeal">Enable autonomous self-healing</label>
+        <button class="primary" :disabled="hermesBusy">{{hermesBusy?'Saving…':'Save Hermes settings'}}</button>
+        <button type="button" class="btn" :disabled="hermesBusy" @click="runHermesCheck">Run Self-Check Now</button>
+        <button type="button" class="btn" :disabled="hermesBusy" @click="sendHermesTest">Send Test Alert</button>
+      </form>
+      <p v-if="hermesError" class="error-text" role="alert">{{hermesError}}</p>
+      <p class="form-hint">Tip: Send <code>/set_error_topic</code> inside the <strong>Detect Error</strong> topic of <strong>SA_Controll</strong> to bind the Topic ID automatically, then click <strong>Send Test Alert</strong>.</p>
+      <div style="margin-top:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+          <strong style="font-size:13px">Second Brain — Incident Memory ({{hermesIncidents.length}})</strong>
+          <label class="search-box" style="max-width:260px"><Search :size="14"/><input v-model="hermesSearch" placeholder="Search error, playbook, cause…"></label>
+        </div>
+        <div class="table-scroll" style="max-height:280px">
+          <table>
+            <thead><tr><th>Time</th><th>Component</th><th>Root Cause / Symptoms</th><th>Playbook</th><th>Seen</th><th>Verify</th><th>Status</th></tr></thead>
+            <tbody>
+              <tr v-for="inc in hermesIncidents" :key="inc.id">
+                <td style="white-space:nowrap">{{(inc.detected_at||'').slice(0,16).replace('T',' ')}}</td>
+                <td><strong>{{inc.component}}</strong></td>
+                <td><div>{{inc.root_cause}}</div><small style="color:#64748b">{{inc.resolution || inc.symptoms}}</small></td>
+                <td><code>{{inc.playbook}}</code></td>
+                <td>{{inc.occurrences}}×</td>
+                <td>{{inc.verified_checks}}/3{{inc.recovery_seconds!=null?` · ${inc.recovery_seconds}s`:''}}</td>
+                <td><span class="badge" :class="inc.status==='resolved'?'teal':(inc.status==='escalated'?'amber':'gray')"><i></i>{{inc.status}}</span></td>
+              </tr>
+              <tr v-if="!hermesIncidents.length"><td colspan="7" style="text-align:center;color:#64748b;padding:14px">No incidents recorded yet — system is healthy.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
     </section>
     <section class="panel padded settings-panel"><div class="panel-head"><div><h2>History recovery (Telethon)</h2><p>Backfill missed pins and reports from Telegram group history across all 65 groups.</p></div><Download class="quiet"/></div>
       <form class="flex items-end gap-2" style="flex-wrap:wrap" @submit.prevent="runTelethonRecovery">

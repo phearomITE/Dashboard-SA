@@ -1,0 +1,129 @@
+"""Automated validation suite for Hermes AI Ops Agent (self-healing, Second Brain, circuit breaker, Detect Error topic)."""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from pathlib import Path
+import sys
+import tempfile
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.database.database import Base
+from app.database.models import IncidentMemory, MonitoringPreferences, PinHistory
+from app.ops.hermes_agent import HermesOpsAgent
+from app.ops.notifier import sanitize_text
+
+
+class _FakeBot:
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    async def send_message(self, **kwargs):
+        self.sent.append(kwargs)
+        return True
+
+
+async def run_tests() -> None:
+    # 1. Secret redaction check
+    sanitized = sanitize_text("postgres://avnadmin:AVNS_Secret123@host:14996/db token 123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefg")
+    assert "AVNS_Secret123" not in sanitized, sanitized
+    assert "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefg" not in sanitized, sanitized
+
+    # 2. Signature normalization check
+    sig1 = HermesOpsAgent.normalize_signature("db", "QueuePool timeout at 2026-11-22 10:35:22 pid=101")
+    sig2 = HermesOpsAgent.normalize_signature("db", "QueuePool timeout at 2026-11-22 11:40:59 pid=999")
+    assert sig1 == sig2, (sig1, sig2)
+
+    # Isolated file-backed SQLite DB so engine.dispose() persists schema like PostgreSQL
+    tmpdir = tempfile.TemporaryDirectory()
+    eng = create_engine(
+        f"sqlite:///{Path(tmpdir.name) / 'hermes_test.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(eng)
+    Session = sessionmaker(bind=eng, autoflush=False, autocommit=False)
+
+    db = Session()
+    db.add(MonitoringPreferences(
+        id=1,
+        controller_alert_group_id=-1004464440125,
+        hermes_enabled=True,
+        hermes_auto_heal=True,
+        hermes_error_topic_id=412,
+    ))
+    db.commit()
+    db.close()
+
+    bot = _FakeBot()
+    agent = HermesOpsAgent(session_factory=Session, target_engine=eng)
+    agent.attach_bot(bot)
+
+    # 3. 1st occurrence -> auto-heal + 3/3 verify + learn in Second Brain
+    err = TimeoutError("QueuePool limit of size 4 overflow 3 reached, connection timed out")
+    res1 = await agent.handle_error("dashboard_api", err, context_info="GET /api/workspace", bot=bot)
+    assert res1["status"] == "resolved" and res1["auto_healed"] is True, res1
+    assert res1["verified_checks"] == 3 and res1["occurrences"] == 1 and res1["matched_memory"] is False, res1
+    assert len(bot.sent) == 2, len(bot.sent)
+    assert bot.sent[0]["chat_id"] == -1004464440125 and bot.sent[0]["message_thread_id"] == 412, bot.sent[0]
+    assert "🔴" in bot.sent[0]["text"] and "🟢" in bot.sent[1]["text"], bot.sent
+
+    # 4. 2nd occurrence -> matches Second Brain memory + increments count
+    res2 = await agent.handle_error("dashboard_api", err, context_info="GET /api/live-map", bot=bot)
+    assert res2["status"] == "resolved" and res2["matched_memory"] is True and res2["occurrences"] == 2, res2
+
+    # 5. 3rd occurrence still allowed; 4th occurrence hits circuit breaker -> escalated
+    res3 = await agent.handle_error("dashboard_api", err, bot=bot)
+    assert res3["status"] == "resolved" and res3["occurrences"] == 3, res3
+    res4 = await agent.handle_error("dashboard_api", err, bot=bot)
+    assert res4["status"] == "escalated" and res4["occurrences"] == 4, res4
+
+    # 6. Watchdog auto-detects & repairs blank Province/District/Commune + leg_km=0.0
+    db = Session()
+    db.add(PinHistory(
+        telegram_user_id=90028177,
+        group_id=-1001,
+        group_name="R3-SA-KSM1(kompong som)",
+        name="Test Coastal SA",
+        lat=10.606467,
+        lon=103.516090,
+        map_link="https://maps.google.com/?q=10.606467,103.516090",
+        province=None,
+        district=None,
+        commune=None,
+        leg_km=0.0,
+        geo_checked=True,
+        pinned_at=datetime(2026, 11, 22, 17, 23, 0),
+        window_start=datetime(2026, 11, 22, 17, 0, 0),
+        window_end=datetime(2026, 11, 22, 17, 30, 0),
+    ))
+    db.commit()
+    db.close()
+
+    wd = await agent.run_watchdog(bot=bot)
+    assert wd["issues_found"] == 1 and wd["status"] == "healthy", wd
+    db = Session()
+    repaired = db.query(PinHistory).first()
+    assert repaired.province == "Preah Sihanouk" and repaired.district == "Preah Sihanouk" and repaired.commune == "Buon", (
+        repaired.province, repaired.district, repaired.commune
+    )
+    assert repaired.leg_km == 0.01, repaired.leg_km
+    mem_count = db.query(IncidentMemory).count()
+    assert mem_count == 2, mem_count
+    db.close()
+
+    # 7. Test alert delivery to SA_Controll -> Detect Error topic
+    test_res = await agent.send_test_alert(bot=bot)
+    assert test_res["ok"] is True and test_res["topic_id"] == 412, test_res
+    eng.dispose()
+    tmpdir.cleanup()
+    print("HERMES_AGENT_VALIDATION_OK: signature, Second Brain learning, 3x verify, circuit breaker, geo/dist watchdog, and Detect Error topic alerts all passed.")
+
+
+if __name__ == "__main__":
+    asyncio.run(run_tests())

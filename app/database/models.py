@@ -33,6 +33,9 @@ class MonitoringPreferences(Base):
     controller_alert_group_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=-1004464440125)
     bot_paused_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=False), nullable=True)
     bot_pause_reason: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    hermes_enabled: Mapped[bool] = mapped_column(default=True)
+    hermes_auto_heal: Mapped[bool] = mapped_column(default=True)
+    hermes_error_topic_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class TelegramGroup(Base):
@@ -318,3 +321,25 @@ class PublicHoliday(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), default=local_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), default=local_now, onupdate=local_now)
+
+
+class IncidentMemory(Base):
+    """Persistent Second Brain for Hermes AI Ops Agent (error patterns, fixes, and verification)."""
+
+    __tablename__ = "incident_memory"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    error_signature: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    component: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    severity: Mapped[str] = mapped_column(String(20), nullable=False, default="error")
+    symptoms: Mapped[str] = mapped_column(Text, nullable=False)
+    root_cause: Mapped[str] = mapped_column(Text, nullable=False)
+    playbook_name: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    resolution_steps: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="detected", index=True)
+    occurrence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    auto_healed: Mapped[bool] = mapped_column(default=False, nullable=False)
+    recovery_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    verified_checks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), default=local_now, index=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=False), nullable=True)

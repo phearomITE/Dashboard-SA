@@ -47,6 +47,12 @@ class HolidayInput(Input):
     name: str = Field(min_length=1, max_length=200)
 
 
+class HermesSettingsInput(Input):
+    enabled: bool = True
+    auto_heal: bool = True
+    error_topic_id: int | None = None
+
+
 class Login(Input):
     code: str = Field(default="", max_length=128)
 
@@ -206,7 +212,18 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
                 return JSONResponse({"detail": "Sign in to the workspace."}, status_code=401)
             if request.method in {"POST", "PUT", "DELETE"}:
                 api_cache.clear()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            if not preview:
+                from app.ops.hermes_agent import hermes_agent
+                hermes_agent.attach_cache_clear(api_cache.clear)
+                if bot is not None:
+                    hermes_agent.attach_bot(bot.bot)
+                asyncio.create_task(
+                    hermes_agent.handle_error("dashboard_api", exc, context_info=f"{request.method} {path}")
+                )
+            raise
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -472,6 +489,48 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
         db.flush()
         api_cache.clear()
         return {"message": "Holiday deleted."}
+
+    @app.put("/api/hermes/settings")
+    def update_hermes_settings(body: HermesSettingsInput, db=Depends(write)):
+        prefs = db.get(MonitoringPreferences, 1)
+        if prefs is None:
+            prefs = MonitoringPreferences(id=1)
+            db.add(prefs)
+        prefs.hermes_enabled = body.enabled
+        prefs.hermes_auto_heal = body.auto_heal
+        prefs.hermes_error_topic_id = int(body.error_topic_id) if body.error_topic_id else None
+        db.flush()
+        api_cache.clear()
+        return {"ok": True, "message": "Hermes AI Agent settings saved."}
+
+    @app.post("/api/hermes/check-now")
+    async def hermes_check_now():
+        if preview:
+            return {"status": "healthy", "issues_found": 0, "message": "Self-check disabled in preview mode."}
+        from app.ops.hermes_agent import hermes_agent
+        hermes_agent.attach_cache_clear(api_cache.clear)
+        if bot is not None:
+            hermes_agent.attach_bot(bot.bot)
+        res = await run_on_bot_loop(hermes_agent.run_watchdog(bot.bot if bot is not None else None))
+        api_cache.clear()
+        count = res.get("issues_found", 0)
+        return {
+            **res,
+            "message": "Hermes self-check complete: system healthy (0 issues)." if count == 0 else f"Hermes detected and processed {count} issue(s).",
+        }
+
+    @app.post("/api/hermes/test-alert")
+    async def hermes_test_alert():
+        if preview:
+            return {"ok": True, "message": "Test alert skipped in preview mode."}
+        from app.ops.hermes_agent import hermes_agent
+        if bot is None:
+            raise HTTPException(409, "Telegram bot is not attached.")
+        hermes_agent.attach_bot(bot.bot)
+        res = await run_on_bot_loop(hermes_agent.send_test_alert(bot.bot))
+        if not res.get("ok"):
+            raise HTTPException(502, res.get("message") or "Could not send test alert.")
+        return res
 
     @app.get("/api/analytics")
     def metrics(days: int = Query(7, ge=1, le=366), from_date: date | None = None, to_date: date | None = None):

@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 import httpx
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
@@ -36,6 +37,7 @@ from app.bot.handlers import (
     delete_pin,
     export_missing,
     export_sa_list,
+    hermes_status,
     myid,
     pin,
     remove_sa,
@@ -47,6 +49,7 @@ from app.bot.handlers import (
     receive_missing_reason_reply,
     register_topic,
     reset_today,
+    set_error_topic,
     setup_group,
     start,
     status,
@@ -96,6 +99,17 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
         with trace.get_tracer("sa-alert-bot").start_as_current_span("telegram.update.error") as span:
             span.record_exception(context.error)
             span.set_status(Status(StatusCode.ERROR))
+        try:
+            from app.ops.hermes_agent import hermes_agent
+            hermes_agent.attach_bot(context.bot)
+            await hermes_agent.handle_error(
+                "telegram_bot",
+                context.error,
+                context_info=f"update_id={getattr(update, 'update_id', 'none')}",
+                bot=context.bot,
+            )
+        except Exception:
+            logger.exception("Hermes error_handler hook failed")
 
 
 # Telegram normally supplies a bot-command entity, but some Desktop/mobile
@@ -132,6 +146,8 @@ ALL_COMMANDS = {
     "break_bot_1h": break_bot_1h,
     "break_bot_2h": break_bot_2h,
     "resume_bot": resume_bot,
+    "set_error_topic": set_error_topic,
+    "hermes_status": hermes_status,
 }
 
 
@@ -345,6 +361,25 @@ def start_scheduler(app: Application) -> AsyncIOScheduler:
             misfire_grace_time=600,
         )
         logger.info("Scheduled daily 23:00 Telethon history recovery (06:00-23:00, all groups).")
+
+    from app.ops.hermes_agent import hermes_agent
+    hermes_agent.attach_bot(app.bot)
+    if settings.HERMES_ENABLED:
+        scheduler.add_job(
+            hermes_agent.run_watchdog,
+            trigger=IntervalTrigger(seconds=max(30, settings.HERMES_WATCHDOG_SECONDS)),
+            args=[app.bot],
+            id="hermes_ops_watchdog",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=60,
+        )
+        logger.info(
+            "Hermes AI Ops Agent watchdog active (interval=%ss, auto_heal=%s).",
+            max(30, settings.HERMES_WATCHDOG_SECONDS),
+            settings.HERMES_AUTO_HEAL,
+        )
 
     scheduler.start()
     return scheduler
