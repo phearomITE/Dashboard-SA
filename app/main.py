@@ -1,6 +1,7 @@
 # app/main.py
 
 from datetime import datetime, timedelta
+import logging
 import time
 from zoneinfo import ZoneInfo
 
@@ -411,8 +412,21 @@ def _init_db_with_retry(max_attempts: int = 5, delay_seconds: float = 3.0) -> No
             time.sleep(delay_seconds)
 
 
+class _SuppressRollingDeployConflictFilter(logging.Filter):
+    """Suppress harmless python-telegram-bot Updater Conflict tracebacks during Render rolling deploys."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.exc_info and isinstance(record.exc_info[1], Conflict):
+            msg = str(record.getMessage() or "")
+            if "get_updates" in msg or "graceful shutdown" in msg:
+                logger.info("Rolling deploy shutdown: suppressed harmless Telegram get_updates Conflict.")
+                return False
+        return True
+
+
 def main() -> None:
     setup_logger()
+    logging.getLogger("telegram.ext.Updater").addFilter(_SuppressRollingDeployConflictFilter())
     from app.core.telemetry import configure_telemetry
     configure_telemetry()
     if not acquire_runtime_lock():
