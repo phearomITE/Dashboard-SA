@@ -130,9 +130,26 @@ async def run_tests() -> None:
     assert res_dup["status"] == "resolved" and res_dup["auto_healed"] is True, res_dup
     assert res_dup["playbook"] == "db_unique_conflict_recovery" and res_dup["verified_checks"] == 3, res_dup
 
+    # 9. Render hosting redeploy classification + 1-min pipeline lock/cooldown check
+    from app.ops.playbooks import classify_playbook
+    from scripts.hermes_autonomous_pipeline import acquire_lock, in_cooldown, release_lock, write_cooldown
+
+    pb_name, _ = classify_playbook("hosting", "Event loop is closed — worker died")
+    assert pb_name == "render_hosting_redeploy", pb_name
+    tmp_lock = Path(tmpdir.name) / ".test.lock"
+    assert acquire_lock(tmp_lock) is True
+    assert acquire_lock(tmp_lock) is False
+    release_lock(tmp_lock)
+    assert acquire_lock(tmp_lock) is True
+    release_lock(tmp_lock)
+    tmp_cd = Path(tmpdir.name) / ".test.cd"
+    assert in_cooldown(tmp_cd, 60)[0] is False
+    write_cooldown(tmp_cd)
+    assert in_cooldown(tmp_cd, 60)[0] is True
+
     eng.dispose()
     tmpdir.cleanup()
-    print("HERMES_AGENT_VALIDATION_OK: signature, Second Brain learning, 3x verify, circuit breaker, geo/dist watchdog, UniqueViolation recovery, and Detect Error topic alerts all passed.")
+    print("HERMES_AGENT_VALIDATION_OK: signature, Second Brain learning, 3x verify, circuit breaker, geo/dist watchdog, UniqueViolation recovery, Render redeploy, and 1-min pipeline guards all passed.")
 
 
 if __name__ == "__main__":

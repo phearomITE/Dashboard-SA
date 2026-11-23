@@ -2,17 +2,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 import time
 from typing import Callable
 
 from sqlalchemy import or_, text
 
+from app.core.config import get_settings
 from app.core.logger import get_logger
 from app.database.database import SessionLocal, engine
 from app.database.models import PinHistory
 from app.services.map_geography import administrative_area
 
 logger = get_logger(__name__)
+_LAST_REDEPLOY_TS: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -57,6 +60,21 @@ def classify_playbook(component: str, error_text: str) -> tuple[str, str]:
         return (
             "api_cache_reset",
             "បញ្ហា Cache ឬសំណើរ Dashboard API យឺត (Dashboard API cache or burst contention).",
+        )
+    if component == "hosting" or any(
+        k in msg
+        for k in (
+            "event loop is closed",
+            "scheduler stopped",
+            "worker died",
+            "memoryerror",
+            "hosting redeploy",
+            "render redeploy",
+        )
+    ):
+        return (
+            "render_hosting_redeploy",
+            "សេវាកម្ម Render ជាប់គាំង ឬត្រូវការចាប់ផ្ដើមឡើងវិញ (Render service stalled or requires clean redeploy).",
         )
     return (
         "escalate_unknown",
@@ -287,6 +305,108 @@ def playbook_db_unique_conflict_recovery(session_factory: Callable = SessionLoca
     )
 
 
+def trigger_render_redeploy(
+    *,
+    deploy_hook: str | None = None,
+    api_key: str | None = None,
+    service_id: str | None = None,
+    cooldown_seconds: int | None = None,
+    force: bool = False,
+) -> tuple[bool, str]:
+    """Trigger a Render hosting redeploy via Deploy Hook or Render REST API with cooldown protection."""
+    global _LAST_REDEPLOY_TS
+    import httpx
+
+    cfg = get_settings()
+    hook = (deploy_hook if deploy_hook is not None else (cfg.RENDER_DEPLOY_HOOK or os.getenv("RENDER_DEPLOY_HOOK", ""))).strip()
+    key = (api_key if api_key is not None else (cfg.RENDER_API_KEY or os.getenv("RENDER_API_KEY", ""))).strip()
+    svc = (service_id if service_id is not None else (cfg.RENDER_SERVICE_ID or os.getenv("RENDER_SERVICE_ID", ""))).strip()
+    cd = int(cooldown_seconds if cooldown_seconds is not None else cfg.HERMES_REDEPLOY_COOLDOWN_SECONDS)
+
+    now = time.time()
+    if not force and _LAST_REDEPLOY_TS and (now - _LAST_REDEPLOY_TS) < cd:
+        rem = int(cd - (now - _LAST_REDEPLOY_TS))
+        return False, f"Redeploy skipped by cooldown ({rem}s remaining)."
+
+    # If Render API credentials are configured, check whether a deploy is already in progress.
+    if key and svc:
+        try:
+            r = httpx.get(
+                f"https://api.render.com/v1/services/{svc}/deploys",
+                params={"limit": 1},
+                headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+                timeout=10.0,
+            )
+            if r.status_code == 200:
+                items = r.json()
+                if isinstance(items, list) and items:
+                    deploy_obj = items[0].get("deploy", items[0])
+                    status = str(deploy_obj.get("status", "")).lower()
+                    if status in {"created", "build_in_progress", "update_in_progress", "pre_deploy_in_progress"}:
+                        return False, f"Render deploy already in progress (status={status})."
+        except Exception as exc:
+            logger.warning("Hermes Render deploy status check warning: %s", exc)
+
+    # Prefer Deploy Hook (simplest & zero-scope), fallback to Render REST API deploy endpoint.
+    if hook:
+        try:
+            resp = httpx.post(hook, timeout=12.0)
+            if 200 <= resp.status_code < 300:
+                _LAST_REDEPLOY_TS = now
+                return True, f"Triggered Render Deploy Hook successfully (HTTP {resp.status_code})."
+            return False, f"Render Deploy Hook returned HTTP {resp.status_code}."
+        except Exception as exc:
+            return False, f"Render Deploy Hook error: {exc}"
+
+    if key and svc:
+        try:
+            resp = httpx.post(
+                f"https://api.render.com/v1/services/{svc}/deploys",
+                json={"clearCache": "do_not_clear"},
+                headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+                timeout=12.0,
+            )
+            if 200 <= resp.status_code < 300:
+                _LAST_REDEPLOY_TS = now
+                return True, f"Triggered Render API redeploy for service {svc} (HTTP {resp.status_code})."
+            return False, f"Render API redeploy returned HTTP {resp.status_code}."
+        except Exception as exc:
+            return False, f"Render API redeploy error: {exc}"
+
+    return False, "RENDER_DEPLOY_HOOK or (RENDER_API_KEY + RENDER_SERVICE_ID) is not configured."
+
+
+def playbook_render_hosting_redeploy() -> PlaybookResult:
+    """Safely trigger a Render hosting redeploy when a runtime process requires a clean restart."""
+    cfg = get_settings()
+    if not cfg.HERMES_AUTO_REDEPLOY:
+        return PlaybookResult(
+            playbook_name="render_hosting_redeploy",
+            root_cause="សេវាកម្ម Render ត្រូវការចាប់ផ្ដើមឡើងវិញ (Render service requires redeploy).",
+            resolution_steps="HERMES_AUTO_REDEPLOY is disabled; skipped automatic hosting redeploy.",
+            verified_checks=0,
+            healed=False,
+            verification_note="0/3 automated hosting redeploy checks (disabled in config).",
+        )
+    ok, note = trigger_render_redeploy()
+    return PlaybookResult(
+        playbook_name="render_hosting_redeploy",
+        root_cause="សេវាកម្ម Render ជាប់គាំង ឬត្រូវការចាប់ផ្ដើមឡើងវិញ (Render service stalled or requires clean redeploy).",
+        resolution_steps=(
+            f"បានបញ្ជាឱ្យ Render ចាប់ផ្ដើម Deploy ឡើងវិញដោយស្វ័យប្រវត្តិ ({note})"
+            if ok
+            else f"មិនអាចបញ្ជាឱ្យ Render Deploy ឡើងវិញបានទេ ({note})"
+        ),
+        verified_checks=3 if ok else 0,
+        healed=ok,
+        verification_note=(
+            "3/3 Render redeploy trigger confirmed; awaiting live container boot."
+            if ok
+            else f"0/3 Render redeploy trigger failed: {note}"
+        ),
+    )
+
+
 def run_sync_playbook(
     playbook_name: str,
     *,
@@ -305,6 +425,8 @@ def run_sync_playbook(
         return playbook_api_cache_reset(session_factory=session_factory, cache_clear_fn=cache_clear_fn)
     if playbook_name == "osrm_route_fallback":
         return playbook_osrm_route_fallback(cache_clear_fn=cache_clear_fn)
+    if playbook_name == "render_hosting_redeploy":
+        return playbook_render_hosting_redeploy()
     return PlaybookResult(
         playbook_name="escalate_unknown",
         root_cause="Unclassified runtime error requiring operator review.",

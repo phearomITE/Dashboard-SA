@@ -35,3 +35,5 @@ scripts/validate_late_voice_v13.py
 
 *.session
 *.session-journal
+.hermes_pipeline.lock
+.hermes_cooldown

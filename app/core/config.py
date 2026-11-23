@@ -114,8 +114,14 @@ class Settings(BaseSettings):
 
     HERMES_ENABLED: bool = True
     HERMES_AUTO_HEAL: bool = True
+    HERMES_AUTO_REDEPLOY: bool = True
     HERMES_WATCHDOG_SECONDS: int = 60
+    HERMES_REDEPLOY_COOLDOWN_SECONDS: int = 900
     HERMES_ERROR_TOPIC_ID: int | None = None
+    RENDER_API_KEY: str = ""
+    RENDER_SERVICE_ID: str = ""
+    RENDER_DEPLOY_HOOK: str = ""
+    APP_HEALTH_URL: str = "https://dashboard-sa.onrender.com/healthz"
 
     # Ignore legacy .env keys from earlier releases and accept UTF-8 files
     # safely after Windows PowerShell rewrites them.

@@ -4,6 +4,7 @@ services:
     runtime: docker
     plan: free
     region: singapore
+    autoDeploy: true
     healthCheckPath: /healthz
     envVars:
       - key: DATABASE_URL
@@ -34,3 +35,17 @@ services:
         value: "INFO"
       - key: LOG_FILE
         value: ""
+      - key: HERMES_ENABLED
+        value: "true"
+      - key: HERMES_AUTO_HEAL
+        value: "true"
+      - key: HERMES_AUTO_REDEPLOY
+        value: "true"
+      - key: HERMES_WATCHDOG_SECONDS
+        value: "60"
+      - key: RENDER_API_KEY
+        sync: false
+      - key: RENDER_SERVICE_ID
+        sync: false
+      - key: RENDER_DEPLOY_HOOK
+        sync: false
