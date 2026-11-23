@@ -109,6 +109,7 @@ def audit_health_and_render(cfg) -> dict:
     # 2. Check Render API deploy status + recent logs if configured
     api_key = (cfg.RENDER_API_KEY or os.getenv("RENDER_API_KEY", "")).strip()
     service_id = (cfg.RENDER_SERVICE_ID or os.getenv("RENDER_SERVICE_ID", "")).strip()
+    latest_deploy_finished = ""
     if api_key and service_id:
         headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
         try:
@@ -123,6 +124,7 @@ def audit_health_and_render(cfg) -> dict:
                 if isinstance(items, list) and items:
                     dep = items[0].get("deploy", items[0])
                     status = str(dep.get("status", "")).lower()
+                    latest_deploy_finished = str(dep.get("finishedAt") or dep.get("updatedAt") or "")
                     if status in {"created", "build_in_progress", "update_in_progress", "pre_deploy_in_progress"}:
                         deploy_in_progress = True
                     elif status in {"build_failed", "update_failed", "pre_deploy_failed"}:
@@ -144,6 +146,8 @@ def audit_health_and_render(cfg) -> dict:
                 log_params: dict = {"resource": service_id, "limit": 80, "direction": "backward"}
                 if owner_id:
                     log_params["ownerId"] = owner_id
+                if latest_deploy_finished:
+                    log_params["startTime"] = latest_deploy_finished
                 log_r = httpx.get(
                     "https://api.render.com/v1/logs",
                     params=log_params,
@@ -154,9 +158,19 @@ def audit_health_and_render(cfg) -> dict:
                     payload = log_r.json()
                     logs = payload.get("logs", payload) if isinstance(payload, dict) else payload
                     if isinstance(logs, list):
+                        # Ignore harmless rolling-deploy overlap tracebacks from telegram.error.Conflict
+                        joined_msgs = "\n".join(
+                            str(e.get("message", "") if isinstance(e, dict) else e) for e in logs
+                        ).lower()
+                        ignore_conflict_tb = "terminated by other getupdates request" in joined_msgs
                         for entry in logs:
                             msg = str(entry.get("message", "") if isinstance(entry, dict) else entry)
                             low = msg.lower()
+                            if ignore_conflict_tb and (
+                                "traceback (most recent call last)" in low
+                                or "terminated by other getupdates request" in low
+                            ):
+                                continue
                             if any(pat in low for pat in ERROR_PATTERNS):
                                 errors.append(sanitize_text(msg, 300))
                                 if len(errors) >= 8:
