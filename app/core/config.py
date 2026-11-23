@@ -142,7 +142,11 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> str:
-        raw = self.DATABASE_URL.strip()
+        raw = self.DATABASE_URL.strip().strip("'\"")
+        if raw.upper().startswith("DATABASE_URL="):
+            raw = raw.split("=", 1)[1].strip().strip("'\"")
+        if raw.startswith("psql "):
+            raw = raw[5:].strip().strip("'\"")
         if raw:
             if raw.startswith("postgres://"):
                 return "postgresql+psycopg2://" + raw[len("postgres://"):]
