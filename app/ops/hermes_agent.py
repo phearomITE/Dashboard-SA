@@ -435,8 +435,8 @@ class HermesOpsAgent:
                     f"Detected {blank_geo} blank province/district/commune pin(s) and {zero_dist} zero distance row(s).",
                 ))
 
-            # Check 3: Database Disk Quota Monitor (Aiven 1 GB quota)
-            from app.ops.playbooks import get_database_storage_report
+            # Check 3: Database Disk Quota Monitor (Neon 512 MB quota)
+            from app.ops.playbooks import get_database_storage_report, get_server_resource_report
             cfg = get_settings()
             storage = get_database_storage_report(self._session_factory)
             if storage["pct_used"] >= float(cfg.DB_QUOTA_WARN_PCT or 85.0):
@@ -445,6 +445,24 @@ class HermesOpsAgent:
                     "database",
                     f"Database storage quota warning: {storage['total_mb']} MB / {storage['quota_mb']} MB "
                     f"({storage['pct_used']}%). Top tables: {top_tbls}",
+                ))
+
+            # Check 4: Render Server Resources Monitor (CPU, RAM, Disk)
+            res = get_server_resource_report()
+            if res["ram_pct"] >= float(cfg.RESOURCE_RAM_WARN_PCT or 85.0):
+                issues.append((
+                    "server_resource",
+                    f"RAM usage high: {res['ram_used_mb']} MB / {res['ram_total_mb']} MB ({res['ram_pct']}%)",
+                ))
+            if res["cpu_pct"] >= float(cfg.RESOURCE_CPU_WARN_PCT or 85.0):
+                issues.append((
+                    "server_resource",
+                    f"CPU usage high: {res['cpu_pct']}% ({res['cpu_cores']} cores)",
+                ))
+            if res["disk_pct"] >= float(cfg.RESOURCE_DISK_WARN_PCT or 90.0):
+                issues.append((
+                    "server_resource",
+                    f"Disk usage high: {res['disk_used_gb']} GB / {res['disk_total_gb']} GB ({res['disk_pct']}%)",
                 ))
         except Exception as exc:
             issues.append(("db", f"{type(exc).__name__}: {exc}"))

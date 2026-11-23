@@ -45,7 +45,12 @@ def classify_playbook(component: str, error_text: str) -> tuple[str, str]:
     if any(k in msg for k in ("database storage quota", "pg_database_size", "disk quota", "disk full", "storage at ")):
         return (
             "db_storage_cleanup",
-            "ទំហំ Database ជិតពេញ Quota (Aiven PostgreSQL storage approaching limit).",
+            "ទំហំ Database ជិតពេញ Quota (Neon PostgreSQL storage approaching limit).",
+        )
+    if component == "server_resource" or any(k in msg for k in ("ram usage high", "cpu usage high", "disk usage high", "server resource")):
+        return (
+            "server_resource_relief",
+            "ធនធាន Server (RAM/CPU/Disk) ឡើងខ្ពស់ជិតពេញ (Render server resource pressure).",
         )
     if component == "geo" or any(k in msg for k in ("blank province", "blank district", "blank commune", "zero distance", "leg_km")):
         return (
@@ -555,6 +560,127 @@ def playbook_db_storage_cleanup(
     )
 
 
+def _read_cgroup_memory_mb() -> tuple[float | None, float | None]:
+    """Read container-accurate RAM usage and limit on Linux (Render Free Tier = 512 MB)."""
+    from pathlib import Path
+
+    # cgroup v2
+    try:
+        cur_p = Path("/sys/fs/cgroup/memory.current")
+        max_p = Path("/sys/fs/cgroup/memory.max")
+        if cur_p.exists() and max_p.exists():
+            cur = int(cur_p.read_text().strip())
+            raw_max = max_p.read_text().strip()
+            if raw_max.isdigit():
+                lim = int(raw_max)
+                if 0 < lim < (1 << 50):
+                    return round(cur / (1024 * 1024), 1), round(lim / (1024 * 1024), 1)
+    except Exception:
+        pass
+    # cgroup v1
+    try:
+        cur_p = Path("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+        max_p = Path("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+        if cur_p.exists() and max_p.exists():
+            cur = int(cur_p.read_text().strip())
+            lim = int(max_p.read_text().strip())
+            if 0 < lim < (1 << 50):
+                return round(cur / (1024 * 1024), 1), round(lim / (1024 * 1024), 1)
+    except Exception:
+        pass
+    return None, None
+
+
+def get_server_resource_report() -> dict:
+    """Return live CPU %, RAM MB/limit, Disk GB, and Network I/O MB for the Render instance."""
+    import shutil
+
+    cores = os.cpu_count() or 1
+    cpu_pct = 0.0
+    ram_used_mb, ram_total_mb = _read_cgroup_memory_mb()
+    disk_used_gb = 0.0
+    disk_total_gb = 0.0
+    disk_pct = 0.0
+    net_recv_mb = 0.0
+    net_sent_mb = 0.0
+
+    try:
+        import psutil
+
+        cpu_pct = round(float(psutil.cpu_percent(interval=0.15)), 1)
+        if ram_used_mb is None or ram_total_mb is None:
+            vm = psutil.virtual_memory()
+            ram_used_mb = round(vm.used / (1024 * 1024), 1)
+            ram_total_mb = round(vm.total / (1024 * 1024), 1)
+        du = psutil.disk_usage("/")
+        disk_used_gb = round(du.used / (1024**3), 2)
+        disk_total_gb = round(du.total / (1024**3), 2)
+        disk_pct = round(float(du.percent), 1)
+        net = psutil.net_io_counters()
+        if net is not None:
+            net_recv_mb = round(net.bytes_recv / (1024 * 1024), 1)
+            net_sent_mb = round(net.bytes_sent / (1024 * 1024), 1)
+    except Exception:
+        du = shutil.disk_usage("/")
+        disk_used_gb = round(du.used / (1024**3), 2)
+        disk_total_gb = round(du.total / (1024**3), 2)
+        disk_pct = round((du.used / du.total) * 100.0, 1) if du.total else 0.0
+        if ram_used_mb is None or ram_total_mb is None:
+            ram_used_mb, ram_total_mb = 0.0, 512.0
+
+    ram_pct = round((ram_used_mb / ram_total_mb) * 100.0, 1) if ram_total_mb else 0.0
+    return {
+        "cpu_pct": cpu_pct,
+        "cpu_cores": cores,
+        "ram_used_mb": ram_used_mb,
+        "ram_total_mb": ram_total_mb,
+        "ram_pct": ram_pct,
+        "disk_used_gb": disk_used_gb,
+        "disk_total_gb": disk_total_gb,
+        "disk_pct": disk_pct,
+        "net_recv_mb": net_recv_mb,
+        "net_sent_mb": net_sent_mb,
+    }
+
+
+def playbook_server_resource_relief(
+    session_factory: Callable = SessionLocal,
+    target_engine=engine,
+    cache_clear_fn: Callable | None = None,
+) -> PlaybookResult:
+    """Relieve RAM/CPU pressure via GC, cache clear, and idle pool disposal, then verify 3x."""
+    import gc
+
+    before = get_server_resource_report()
+    if cache_clear_fn is not None:
+        try:
+            cache_clear_fn()
+        except Exception:
+            pass
+    try:
+        target_engine.dispose()
+    except Exception:
+        pass
+    collected = gc.collect()
+    after = get_server_resource_report()
+    checks, ok = _verify_db_three_times(session_factory)
+    return PlaybookResult(
+        playbook_name="server_resource_relief",
+        root_cause=(
+            f"ធនធាន Server ឡើងខ្ពស់ (RAM {before['ram_pct']}% · CPU {before['cpu_pct']}% · Disk {before['disk_pct']}%)."
+        ),
+        resolution_steps=(
+            f"បានសម្អាត Memory cache, Python GC ({collected} objects), និង Reset DB pool ដោយស្វ័យប្រវត្តិ។ "
+            f"RAM: {before['ram_used_mb']} MB -> {after['ram_used_mb']} MB / {after['ram_total_mb']} MB ({after['ram_pct']}%)."
+        ),
+        verified_checks=checks,
+        healed=ok,
+        verification_note=(
+            f"{checks}/3 checks passed · CPU {after['cpu_pct']}% · RAM {after['ram_pct']}% · Disk {after['disk_pct']}%."
+        ),
+    )
+
+
 def run_sync_playbook(
     playbook_name: str,
     *,
@@ -569,6 +695,12 @@ def run_sync_playbook(
         return playbook_db_unique_conflict_recovery(session_factory=session_factory, target_engine=target_engine)
     if playbook_name == "db_storage_cleanup":
         return playbook_db_storage_cleanup(session_factory=session_factory)
+    if playbook_name == "server_resource_relief":
+        return playbook_server_resource_relief(
+            session_factory=session_factory,
+            target_engine=target_engine,
+            cache_clear_fn=cache_clear_fn,
+        )
     if playbook_name == "geo_and_distance_repair":
         return playbook_geo_and_distance_repair(session_factory=session_factory)
     if playbook_name == "api_cache_reset":

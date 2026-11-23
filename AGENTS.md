@@ -9,13 +9,14 @@ This document defines the **Two-Layer Agent Architecture**, **3-Pillar Monitorin
 ### Layer 1 — Autonomous Detection & Safe Self-Healing (No Human Standby Needed)
 Hermes AI runs 24/7 (1-minute watchdog on Render + event hooks) across **3 Pillars**:
 1. **Downtime (`Availability`)** — `/healthz`, Telegram Bot polling health, DB connectivity (`SELECT 1`), OSRM road routing, and Render deploy status.
-2. **Resource (`Capacity`)** — Aiven PostgreSQL `pg_database_size(current_database())` vs. **1 GB (1024 MB)** quota, active connection count vs. **20-connection limit**, and memory/pool health (`DB_POOL_SIZE=4`, `DB_MAX_OVERFLOW=3`).
+2. **Resource (`Capacity`)** — Neon PostgreSQL `pg_database_size(current_database())` vs. **512 MB** quota, active connections, plus Render Server **CPU %**, **RAM (512 MB container limit)**, **Disk %**, and **Network I/O** every 1 minute.
 3. **Security (`Defense`)** — Brute-force burst detection (>20× HTTP 401/403/404 in 60s), SQLi/XSS/path-traversal/scanner probe blocking (`/.env`, `/wp-admin`, `<script>`, `UNION SELECT`), with automatic 30-minute IP blocks + Telegram alerts.
 
 **Allowlisted Autonomous Playbooks (Layer 1 — Auto-Execute + 3× Verification):**
 - `db_pool_recovery`: Dispose stuck SQLAlchemy pool + terminate own role's `idle in transaction` > 120s + 3× `SELECT 1`.
 - `db_unique_conflict_recovery`: Reset rolled-back DB session state after concurrent `UniqueViolation` + 3× `SELECT 1`.
-- `db_storage_cleanup`: When Aiven DB >= 85% of 1024 MB, purge ONLY transient log rows older than 60 days (`missing_sale_photo_alerts`, `voice_reason_history`, old resolved `incident_memory` beyond top 50) + 3× verify.
+- `db_storage_cleanup`: When Neon DB >= 85% of 512 MB, purge ONLY transient log rows older than 30 days (`missing_sale_photo_alerts`, `voice_reason_history`, old resolved `incident_memory` beyond top 50) + `VACUUM (ANALYZE)` + 3× verify.
+- `server_resource_relief`: When Render RAM >= 85% or CPU >= 85% or Disk >= 90%, alert `SA_Controll -> Detect Error`, clear caches, run `gc.collect()`, dispose idle DB pool + 3× verify.
 - `geo_and_distance_repair`: Backfill blank `Province/District/Commune` via nearest-commune fallback and fix `leg_km <= 0` to `0.01 km` + 3× verify.
 - `api_cache_reset`: Clear dashboard in-memory caches + 3× `SELECT 1`.
 - `osrm_route_fallback`: Clear stale OSRM route cache + 3× endpoint check.

@@ -2937,18 +2937,29 @@ async def hermes_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def db_size(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Reply with live PostgreSQL database storage quota, active connections, top tables, and unused tables."""
+    """Reply with live Neon PostgreSQL storage quota + Render Server CPU/RAM/Disk/Network + top & unused tables."""
     if not claim_command(update, context, "db_size"):
         return
-    from app.ops.playbooks import get_database_storage_report
+    from app.ops.playbooks import get_database_storage_report, get_server_resource_report
 
     rep = await asyncio.to_thread(get_database_storage_report)
+    srv = await asyncio.to_thread(get_server_resource_report)
+
+    def _dot(pct: float, warn: float = 75.0, crit: float = 85.0) -> str:
+        return "🔴" if pct >= crit else ("🟡" if pct >= warn else "🟢")
+
     pct = rep["pct_used"]
-    icon = "🔴" if pct >= 90 else ("🟡" if pct >= 75 else "🟢")
+    icon = _dot(pct, 75.0, 90.0)
     lines = [
-        f"{icon} <b>ទំហំ Database (Aiven PostgreSQL Storage)</b>",
-        f"ទំហំប្រើប្រាស់ (Used): <b>{rep['total_mb']} MB / {rep['quota_mb']} MB ({pct}%)</b>",
-        f"ការតភ្ជាប់ (Connections): <b>{rep['active_connections']} / 20</b>",
+        f"{icon} <b>ទំហំ Database &amp; Server Resources</b>",
+        f"ទំហំប្រើប្រាស់ (DB Used): <b>{rep['total_mb']} MB / {rep['quota_mb']} MB ({pct}%)</b>",
+        f"ការតភ្ជាប់ (Connections): <b>{rep['active_connections']}</b> · Tables: <b>{len(rep['tables'])}</b>",
+        "",
+        "<b>ធនធាន Server (Render Instance):</b>",
+        f"{_dot(srv['cpu_pct'])} CPU: <b>{srv['cpu_pct']}%</b> ({srv['cpu_cores']} cores)",
+        f"{_dot(srv['ram_pct'])} RAM: <b>{srv['ram_used_mb']} MB / {srv['ram_total_mb']} MB ({srv['ram_pct']}%)</b>",
+        f"{_dot(srv['disk_pct'], 80.0, 90.0)} Disk: <b>{srv['disk_used_gb']} GB / {srv['disk_total_gb']} GB ({srv['disk_pct']}%)</b>",
+        f"🌐 Network I/O: <b>↓ {srv['net_recv_mb']} MB / ↑ {srv['net_sent_mb']} MB</b>",
         "",
         "<b>តារាងធំបំផុត (Top Tables):</b>",
     ]

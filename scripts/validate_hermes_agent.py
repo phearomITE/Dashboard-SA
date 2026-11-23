@@ -147,14 +147,24 @@ async def run_tests() -> None:
     write_cooldown(tmp_cd)
     assert in_cooldown(tmp_cd, 60)[0] is True
 
-    # 10. DB storage quota report + safe cleanup playbook + Security Guard IP blocker
-    from app.ops.playbooks import get_database_storage_report, playbook_db_storage_cleanup
+    # 10. DB storage quota report + safe cleanup playbook + Server Resource monitor + Security Guard IP blocker
+    from app.ops.playbooks import (
+        get_database_storage_report,
+        get_server_resource_report,
+        playbook_db_storage_cleanup,
+        playbook_server_resource_relief,
+    )
     from app.ops.security_guard import HermesSecurityGuard
 
     storage_rep = get_database_storage_report(Session)
     assert storage_rep["quota_mb"] >= 100 and "tables" in storage_rep, storage_rep
-    clean_res = playbook_db_storage_cleanup(Session, retention_days=60)
+    clean_res = playbook_db_storage_cleanup(Session, retention_days=30)
     assert clean_res.healed is True and clean_res.verified_checks == 3, clean_res
+
+    srv_rep = get_server_resource_report()
+    assert "cpu_pct" in srv_rep and "ram_pct" in srv_rep and "disk_pct" in srv_rep and "net_recv_mb" in srv_rep, srv_rep
+    relief_res = playbook_server_resource_relief(Session, target_engine=eng)
+    assert relief_res.healed is True and relief_res.verified_checks == 3, relief_res
 
     guard = HermesSecurityGuard()
     newly, _ = guard.inspect_request("198.51.100.25", "/.env", "")
