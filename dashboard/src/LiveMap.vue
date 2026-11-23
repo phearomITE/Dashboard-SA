@@ -90,11 +90,36 @@ const alCount=computed(()=>rosterPool.value.filter(isOnLeave).length)
 const missSaCount=computed(()=>Math.max(0,rosterPool.value.length-checkInSaCount.value-alCount.value))
 const employee=computed(()=>employees.value.find(e=>e.id===selected.value))
 const events=computed(()=>employee.value?filtered.value.filter(p=>p.employee_id===selected.value):filtered.value)
+const detailOutletByEventId=computed(()=>{
+  const groups=new Map()
+  for(const p of filtered.value){
+    const day=String(p.at||'').slice(0,10)
+    const key=`${p.employee_id||''}|${day}`
+    if(!groups.has(key))groups.set(key,[])
+    groups.get(key).push(p)
+  }
+  const map=new Map()
+  for(const list of groups.values()){
+    list.sort((a,b)=>String(a.at||'').localeCompare(String(b.at||''))||a.id-b.id)
+    list.forEach((p,idx)=>{
+      if(idx===0){
+        const dealerLabel=p.dealer?`Dealer ${p.dealer}`:'Dealer'
+        map.set(p.id,`${dealerLabel} → Outlet 1`)
+      }else{
+        map.set(p.id,`Outlet ${idx} → Outlet ${idx+1}`)
+      }
+    })
+  }
+  return map
+})
+function detailOutletLabel(p){
+  return detailOutletByEventId.value.get(p.id)||'—'
+}
 const detailRows=computed(()=>{
   const term=detailSearch.value.trim().toLocaleLowerCase()
   return [...events.value]
     .sort((a,b)=>b.at.localeCompare(a.at)||b.id-a.id)
-    .filter(p=>!term||[p.group,p.staff_employee_id,p.employee_id,p.name,p.province,p.district,p.commune,p.outlet_name].some(v=>String(v||'').toLocaleLowerCase().includes(term)))
+    .filter(p=>!term||[p.group,detailOutletLabel(p),p.name,p.province,p.district,p.commune,p.outlet_name].some(v=>String(v||'').toLocaleLowerCase().includes(term)))
 })
 function detailDistanceKm(p){
   const rr=roadRoutes.value[scope(p)]
@@ -109,11 +134,11 @@ function detailDistanceKm(p){
   return null
 }
 function exportCheckInDetailCsv(){
-  const header=['Date','group','employeeId','name','latitude','longitude','isOutlet','province','district','commune','distanceKm']
+  const header=['Date','group','Outlet','name','latitude','longitude','isOutlet','province','district','commune','distanceKm']
   const lines=[header,...detailRows.value.map(p=>{
     const dist=detailDistanceKm(p)
     return [
-      formatDetailDate(p.at),p.group||'',p.staff_employee_id||p.reported_employee_id||p.employee_id||'',
+      formatDetailDate(p.at),p.group||'',detailOutletLabel(p),
       p.name||'',p.lat!=null?Number(p.lat).toFixed(6):'',p.lon!=null?Number(p.lon).toFixed(6):'',
       p.is_outlet?'True':'False',p.province||'',p.district||'',p.commune||'',dist!=null?dist.toFixed(2):''
     ]
@@ -295,11 +320,11 @@ function template(){
   </section>
   <Teleport v-if="checkInDetailOpen" to="body"><div class="dialog-overlay" @click.self="checkInDetailOpen=false"><section class="dialog detail-modal" role="dialog" aria-modal="true" aria-labelledby="checkin-detail-title">
     <div class="dialog-head"><div><span class="dialog-context">{{employee?employee.name:'All filtered employees'}} · {{fromDate}} to {{toDate}}</span><h2 id="checkin-detail-title">check in detail</h2></div>
-      <div class="detail-head-actions"><label class="detail-search"><Search :size="14"/><input type="search" v-model="detailSearch" placeholder="Search group, employee ID, location..."></label>
+      <div class="detail-head-actions"><label class="detail-search"><Search :size="14"/><input type="search" v-model="detailSearch" placeholder="Search group, outlet, name, location..."></label>
         <button type="button" class="btn" @click="exportCheckInDetailCsv"><Download :size="14"/>Export CSV</button>
         <button type="button" class="icon" aria-label="Close check in detail" @click="checkInDetailOpen=false"><X :size="18"/></button></div></div>
-    <div class="detail-table-wrap"><table><thead><tr><th>Date</th><th>group</th><th>employeeId</th><th>name</th><th>latitude</th><th>longitude</th><th>isOutlet</th><th>province</th><th>district</th><th>commune</th><th>Distance</th></tr></thead>
-      <tbody><tr v-for="p in detailRows" :key="p.id"><td>{{formatDetailDate(p.at)}}</td><td>{{p.group||'—'}}</td><td>{{p.staff_employee_id||p.reported_employee_id||p.employee_id||'—'}}</td><td><strong>{{p.name||'—'}}</strong></td><td>{{p.lat!=null?Number(p.lat).toFixed(6):'—'}}</td><td>{{p.lon!=null?Number(p.lon).toFixed(6):'—'}}</td><td><span class="badge" :class="p.is_outlet?'teal':'gray'"><i/>{{p.is_outlet?'True':'False'}}</span></td><td>{{p.province||'—'}}</td><td>{{p.district||'—'}}</td><td>{{p.commune||'—'}}</td><td>{{km(detailDistanceKm(p))}}</td></tr>
+    <div class="detail-table-wrap"><table><thead><tr><th>Date</th><th>group</th><th>Outlet</th><th>name</th><th>latitude</th><th>longitude</th><th>isOutlet</th><th>province</th><th>district</th><th>commune</th><th>Distance</th></tr></thead>
+      <tbody><tr v-for="p in detailRows" :key="p.id"><td>{{formatDetailDate(p.at)}}</td><td>{{p.group||'—'}}</td><td>{{detailOutletLabel(p)}}</td><td><strong>{{p.name||'—'}}</strong></td><td>{{p.lat!=null?Number(p.lat).toFixed(6):'—'}}</td><td>{{p.lon!=null?Number(p.lon).toFixed(6):'—'}}</td><td><span class="badge" :class="p.is_outlet?'teal':'gray'"><i/>{{p.is_outlet?'True':'False'}}</span></td><td>{{p.province||'—'}}</td><td>{{p.district||'—'}}</td><td>{{p.commune||'—'}}</td><td>{{km(detailDistanceKm(p))}}</td></tr>
         <tr v-if="!detailRows.length"><td colspan="11" class="miss-empty">No check-in detail rows for the selected filters.</td></tr></tbody></table></div>
   </section></div></Teleport>
   <dialog ref="dialog" class="dealer-dialog" @cancel="uploading&&$event.preventDefault()">
