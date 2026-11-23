@@ -447,22 +447,26 @@ class HermesOpsAgent:
                     f"({storage['pct_used']}%). Top tables: {top_tbls}",
                 ))
 
-            # Check 4: Render Server Resources Monitor (CPU, RAM, Disk)
+            # Check 4: Render Container Resources Monitor (RAM, sustained process CPU, critical Disk)
             res = get_server_resource_report()
             if res["ram_pct"] >= float(cfg.RESOURCE_RAM_WARN_PCT or 85.0):
                 issues.append((
                     "server_resource",
                     f"RAM usage high: {res['ram_used_mb']} MB / {res['ram_total_mb']} MB ({res['ram_pct']}%)",
                 ))
-            if res["cpu_pct"] >= float(cfg.RESOURCE_CPU_WARN_PCT or 85.0):
+            cpu_limit = float(cfg.RESOURCE_CPU_WARN_PCT or 85.0)
+            if res["cpu_pct"] >= cpu_limit:
+                # Confirm sustained CPU pressure with a second sample so brief spikes don't false-alert
+                res2 = get_server_resource_report()
+                if res2["cpu_pct"] >= cpu_limit:
+                    issues.append((
+                        "server_resource",
+                        f"CPU usage high (sustained): {res2['cpu_pct']}% ({res2['cpu_cores']} cores)",
+                    ))
+            if res["disk_pct"] >= max(98.0, float(cfg.RESOURCE_DISK_WARN_PCT or 98.0)):
                 issues.append((
                     "server_resource",
-                    f"CPU usage high: {res['cpu_pct']}% ({res['cpu_cores']} cores)",
-                ))
-            if res["disk_pct"] >= float(cfg.RESOURCE_DISK_WARN_PCT or 90.0):
-                issues.append((
-                    "server_resource",
-                    f"Disk usage high: {res['disk_used_gb']} GB / {res['disk_total_gb']} GB ({res['disk_pct']}%)",
+                    f"Disk usage critical: {res['disk_used_gb']} GB / {res['disk_total_gb']} GB ({res['disk_pct']}%)",
                 ))
         except Exception as exc:
             issues.append(("db", f"{type(exc).__name__}: {exc}"))

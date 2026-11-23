@@ -607,7 +607,11 @@ def get_server_resource_report() -> dict:
     try:
         import psutil
 
-        cpu_pct = round(float(psutil.cpu_percent(interval=0.15)), 1)
+        # Measure THIS container/process CPU (not Render's shared multi-tenant host VM CPU)
+        proc = psutil.Process(os.getpid())
+        proc.cpu_percent(interval=None)
+        raw_cpu = float(proc.cpu_percent(interval=0.35))
+        cpu_pct = round(min(100.0, raw_cpu), 1)
         if ram_used_mb is None or ram_total_mb is None:
             vm = psutil.virtual_memory()
             ram_used_mb = round(vm.used / (1024 * 1024), 1)
