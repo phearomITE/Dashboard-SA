@@ -147,9 +147,24 @@ async def run_tests() -> None:
     write_cooldown(tmp_cd)
     assert in_cooldown(tmp_cd, 60)[0] is True
 
+    # 10. DB storage quota report + safe cleanup playbook + Security Guard IP blocker
+    from app.ops.playbooks import get_database_storage_report, playbook_db_storage_cleanup
+    from app.ops.security_guard import HermesSecurityGuard
+
+    storage_rep = get_database_storage_report(Session)
+    assert storage_rep["quota_mb"] >= 100 and "tables" in storage_rep, storage_rep
+    clean_res = playbook_db_storage_cleanup(Session, retention_days=60)
+    assert clean_res.healed is True and clean_res.verified_checks == 3, clean_res
+
+    guard = HermesSecurityGuard()
+    newly, _ = guard.inspect_request("198.51.100.25", "/.env", "")
+    assert newly is True and guard.is_blocked("198.51.100.25")[0] is True
+    assert guard.is_blocked("127.0.0.1")[0] is False
+    assert guard.summary()["active_block_count"] == 1
+
     eng.dispose()
     tmpdir.cleanup()
-    print("HERMES_AGENT_VALIDATION_OK: signature, Second Brain learning, 3x verify, circuit breaker, geo/dist watchdog, UniqueViolation recovery, Render redeploy, and 1-min pipeline guards all passed.")
+    print("HERMES_AGENT_VALIDATION_OK: signature, Second Brain learning, 3x verify, circuit breaker, geo/dist watchdog, UniqueViolation recovery, DB storage quota/cleanup, Security Guard, Render redeploy, and 1-min pipeline guards all passed.")
 
 
 if __name__ == "__main__":

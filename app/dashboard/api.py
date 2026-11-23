@@ -168,6 +168,49 @@ def roster_link(db, row):
 def create_api(access, sessions, bot=None, *, preview=False, auth_required=True, bot_loop=None):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(GZipMiddleware, minimum_size=500)
+
+    @app.middleware("http")
+    async def hermes_security_middleware(request: Request, call_next):
+        from app.ops.security_guard import security_guard
+        from app.ops.hermes_agent import hermes_agent
+        from app.ops.notifier import send_detect_error_alert
+
+        fwd = request.headers.get("x-forwarded-for", "")
+        client_ip = (fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else ""))
+        path = request.url.path
+        query = request.url.query
+
+        blocked, reason = security_guard.is_blocked(client_ip)
+        if blocked:
+            return JSONResponse({"detail": "Forbidden"}, status_code=403)
+
+        newly_blocked, probe_reason = security_guard.inspect_request(client_ip, path, query)
+        if newly_blocked:
+            if bot is not None:
+                _, _, chat_id, topic_id = await asyncio.to_thread(hermes_agent._load_prefs_sync)
+                alert_msg = (
+                    f"🛡️ <b>Hermes Security · បានប្លុក IP គួរឱ្យសង្ស័យ (IP Blocked)</b>\n"
+                    f"IP: <code>{client_ip}</code>\n"
+                    f"មូលហេតុ (Reason): {probe_reason}\n"
+                    f"សកម្មភាព (Action): Blocked automatically for 30 min."
+                )
+                asyncio.create_task(send_detect_error_alert(bot, alert_msg, chat_id=chat_id, topic_id=topic_id))
+            return JSONResponse({"detail": "Forbidden"}, status_code=403)
+
+        response = await call_next(request)
+        if response.status_code in (401, 403, 404):
+            bf_blocked, bf_reason = security_guard.record_auth_or_404_failure(client_ip, path, response.status_code)
+            if bf_blocked and bot is not None:
+                _, _, chat_id, topic_id = await asyncio.to_thread(hermes_agent._load_prefs_sync)
+                alert_msg = (
+                    f"🛡️ <b>Hermes Security · បានប្លុក IP វាយប្រហារ Brute-Force</b>\n"
+                    f"IP: <code>{client_ip}</code>\n"
+                    f"មូលហេតុ (Reason): {bf_reason}\n"
+                    f"សកម្មភាព (Action): Blocked automatically for 30 min."
+                )
+                asyncio.create_task(send_detect_error_alert(bot, alert_msg, chat_id=chat_id, topic_id=topic_id))
+        return response
+
     instrument_dashboard(app)
     cookie = "fieldline_preview" if preview else "fieldline_session"
     photo_cache = {}

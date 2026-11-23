@@ -35,6 +35,7 @@ from app.bot.handlers import (
     break_bot_2h,
     chatid,
     change_management,
+    db_size,
     delete_pin,
     export_missing,
     export_sa_list,
@@ -50,6 +51,7 @@ from app.bot.handlers import (
     receive_missing_reason_reply,
     register_topic,
     reset_today,
+    security_status,
     set_error_topic,
     setup_group,
     start,
@@ -149,6 +151,8 @@ ALL_COMMANDS = {
     "resume_bot": resume_bot,
     "set_error_topic": set_error_topic,
     "hermes_status": hermes_status,
+    "db_size": db_size,
+    "security_status": security_status,
 }
 
 

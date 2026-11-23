@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 import os
 import time
 from typing import Callable
@@ -10,8 +11,8 @@ from sqlalchemy import or_, text
 
 from app.core.config import get_settings
 from app.core.logger import get_logger
-from app.database.database import SessionLocal, engine
-from app.database.models import PinHistory
+from app.database.database import Base, SessionLocal, engine
+from app.database.models import IncidentMemory, MissingSalePhotoAlert, PinHistory, VoiceReasonHistory
 from app.services.map_geography import administrative_area
 
 logger = get_logger(__name__)
@@ -40,6 +41,11 @@ def classify_playbook(component: str, error_text: str) -> tuple[str, str]:
         return (
             "db_unique_conflict_recovery",
             "ការបញ្ចូលទិន្នន័យស្ទួនគ្នាក្នុងពេលតែមួយ (Concurrent duplicate insert / UniqueViolation).",
+        )
+    if any(k in msg for k in ("database storage quota", "pg_database_size", "disk quota", "disk full", "storage at ")):
+        return (
+            "db_storage_cleanup",
+            "ទំហំ Database ជិតពេញ Quota (Aiven PostgreSQL storage approaching limit).",
         )
     if component == "geo" or any(k in msg for k in ("blank province", "blank district", "blank commune", "zero distance", "leg_km")):
         return (
@@ -407,6 +413,134 @@ def playbook_render_hosting_redeploy() -> PlaybookResult:
     )
 
 
+def get_database_storage_report(session_factory: Callable = SessionLocal) -> dict:
+    """Inspect current database disk usage, top tables, active connections, and unused/orphan tables."""
+    cfg = get_settings()
+    quota_mb = max(100, int(cfg.DB_QUOTA_MB or 1024))
+    known_tables = set(Base.metadata.tables.keys())
+    db = session_factory()
+    try:
+        dialect = getattr(getattr(db.bind, "dialect", None), "name", "")
+        if dialect == "postgresql":
+            total_bytes = int(db.execute(text("SELECT pg_database_size(current_database())")).scalar() or 0)
+            total_mb = round(total_bytes / (1024 * 1024), 2)
+            conns = int(
+                db.execute(
+                    text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()")
+                ).scalar()
+                or 0
+            )
+            rows = db.execute(
+                text(
+                    "SELECT relname, COALESCE(n_live_tup, 0), pg_total_relation_size(relid) "
+                    "FROM pg_stat_user_tables ORDER BY pg_total_relation_size(relid) DESC"
+                )
+            ).fetchall()
+            tables = [
+                {
+                    "name": str(name),
+                    "rows": int(live or 0),
+                    "mb": round(int(sz or 0) / (1024 * 1024), 3),
+                    "unused": str(name) not in known_tables,
+                }
+                for name, live, sz in rows
+            ]
+        else:
+            # SQLite fallback for local tests
+            page_count = int(db.execute(text("PRAGMA page_count")).scalar() or 0)
+            page_size = int(db.execute(text("PRAGMA page_size")).scalar() or 4096)
+            total_mb = round((page_count * page_size) / (1024 * 1024), 2)
+            conns = 1
+            trows = db.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")).fetchall()
+            tables = [
+                {"name": str(r[0]), "rows": 0, "mb": 0.0, "unused": str(r[0]) not in known_tables}
+                for r in trows
+            ]
+
+        pct = round((total_mb / quota_mb) * 100.0, 1)
+        unused_tables = [t["name"] for t in tables if t["unused"]]
+        return {
+            "total_mb": total_mb,
+            "quota_mb": quota_mb,
+            "pct_used": pct,
+            "active_connections": conns,
+            "tables": tables,
+            "unused_tables": unused_tables,
+        }
+    finally:
+        db.close()
+
+
+def playbook_db_storage_cleanup(
+    session_factory: Callable = SessionLocal,
+    retention_days: int | None = None,
+) -> PlaybookResult:
+    """Safely purge old transient log rows (>60 days) without ever touching core sales/check-in tables."""
+    cfg = get_settings()
+    days = max(30, int(retention_days or cfg.DB_LOG_RETENTION_DAYS or 60))
+    cutoff = datetime.utcnow() - timedelta(days=days)
+    before = get_database_storage_report(session_factory)
+    purged_alerts = 0
+    purged_voice = 0
+    purged_incidents = 0
+
+    db = session_factory()
+    try:
+        purged_alerts = (
+            db.query(MissingSalePhotoAlert)
+            .filter(MissingSalePhotoAlert.missed_at < cutoff)
+            .delete(synchronize_session=False)
+        )
+        purged_voice = (
+            db.query(VoiceReasonHistory)
+            .filter(VoiceReasonHistory.received_at < cutoff)
+            .delete(synchronize_session=False)
+        )
+        # Keep the 50 most recent IncidentMemory rows; only purge older resolved ones
+        keep_ids = [
+            r[0]
+            for r in db.query(IncidentMemory.id)
+            .order_by(IncidentMemory.detected_at.desc(), IncidentMemory.id.desc())
+            .limit(50)
+            .all()
+        ]
+        inc_q = db.query(IncidentMemory).filter(
+            IncidentMemory.status == "resolved",
+            IncidentMemory.detected_at < cutoff,
+        )
+        if keep_ids:
+            inc_q = inc_q.filter(IncidentMemory.id.notin_(keep_ids))
+        purged_incidents = inc_q.delete(synchronize_session=False)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+    after = get_database_storage_report(session_factory)
+    checks, ok = _verify_db_three_times(session_factory)
+    total_purged = purged_alerts + purged_voice + purged_incidents
+    return PlaybookResult(
+        playbook_name="db_storage_cleanup",
+        root_cause=(
+            f"ទំហំ Database ឡើងខ្ពស់ ({before['total_mb']} MB / {before['quota_mb']} MB · {before['pct_used']}%) "
+            "(PostgreSQL disk usage above warning threshold)."
+        ),
+        resolution_steps=(
+            f"បានសម្អាត Log ចាស់ៗលើស {days} ថ្ងៃដោយសុវត្ថិភាព: {total_purged} rows "
+            f"(alerts={purged_alerts}, voice_logs={purged_voice}, old_incidents={purged_incidents}). "
+            f"ទំហំបច្ចុប្បន្ន: {after['total_mb']} MB / {after['quota_mb']} MB ({after['pct_used']}%). "
+            "Core sales & check-in tables untouched."
+        ),
+        verified_checks=checks,
+        healed=ok,
+        verification_note=(
+            f"{checks}/3 DB health checks passed; storage now {after['total_mb']} MB / {after['quota_mb']} MB ({after['pct_used']}%)."
+        ),
+    )
+
+
 def run_sync_playbook(
     playbook_name: str,
     *,
@@ -419,6 +553,8 @@ def run_sync_playbook(
         return playbook_db_pool_recovery(session_factory=session_factory, target_engine=target_engine)
     if playbook_name == "db_unique_conflict_recovery":
         return playbook_db_unique_conflict_recovery(session_factory=session_factory, target_engine=target_engine)
+    if playbook_name == "db_storage_cleanup":
+        return playbook_db_storage_cleanup(session_factory=session_factory)
     if playbook_name == "geo_and_distance_repair":
         return playbook_geo_and_distance_repair(session_factory=session_factory)
     if playbook_name == "api_cache_reset":

@@ -2934,3 +2934,55 @@ async def hermes_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             f"({latest.occurrence_count}× · {escape(latest.playbook_name)})"
         )
     await safe_reply(update, context, "\n".join(lines), parse_mode="HTML")
+
+
+async def db_size(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Reply with live PostgreSQL database storage quota, active connections, top tables, and unused tables."""
+    if not claim_command(update, context, "db_size"):
+        return
+    from app.ops.playbooks import get_database_storage_report
+
+    rep = await asyncio.to_thread(get_database_storage_report)
+    pct = rep["pct_used"]
+    icon = "🔴" if pct >= 90 else ("🟡" if pct >= 75 else "🟢")
+    lines = [
+        f"{icon} <b>ទំហំ Database (Aiven PostgreSQL Storage)</b>",
+        f"ទំហំប្រើប្រាស់ (Used): <b>{rep['total_mb']} MB / {rep['quota_mb']} MB ({pct}%)</b>",
+        f"ការតភ្ជាប់ (Connections): <b>{rep['active_connections']} / 20</b>",
+        "",
+        "<b>តារាងធំបំផុត (Top Tables):</b>",
+    ]
+    for t in rep["tables"][:8]:
+        tag = " ⚠️(unused)" if t["unused"] else ""
+        lines.append(f"• <code>{escape(t['name'])}</code>: {t['mb']} MB ({t['rows']} rows){tag}")
+    if rep["unused_tables"]:
+        lines.append("")
+        lines.append(
+            f"⚠️ <b>តារាងមិនប្រើប្រាស់ (Unused Tables):</b> <code>{escape(', '.join(rep['unused_tables']))}</code>\n"
+            "<i>Hermes មិនលុបដោយស្វ័យប្រវត្តិទេ — ត្រូវការការអនុញ្ញាតពី Admin។</i>"
+        )
+    else:
+        lines.append("\n✅ គ្មានតារាងដែលមិនប្រើប្រាស់ទេ (0 unused tables).")
+    await safe_reply(update, context, "\n".join(lines), parse_mode="HTML")
+
+
+async def security_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Reply with live Hermes Security Guard status (blocked IPs and recent probes)."""
+    if not claim_command(update, context, "security_status"):
+        return
+    from app.ops.security_guard import security_guard
+
+    s = security_guard.summary()
+    lines = [
+        "🛡️ <b>ស្ថានភាពសុវត្ថិភាព · Hermes Security Guard</b>",
+        f"IP កំពុងត្រូវបានប្លុក (Active Blocks): <b>{s['active_block_count']}</b>",
+        f"សំណើរវាយប្រហារសរុបដែលបានប្លុក (Total Blocked): <b>{s['total_blocked_requests']}</b>",
+    ]
+    if s["active_blocks"]:
+        lines.append("")
+        lines.append("<b>បញ្ជី IP ដែលបានប្លុក:</b>")
+        for b in s["active_blocks"][:8]:
+            lines.append(f"• <code>{escape(b['ip'])}</code> ({b['remaining_min']}m left) — {escape(b['reason'])}")
+    else:
+        lines.append("\n✅ គ្មានការវាយប្រហារ ឬ IP ត្រូវបានប្លុកទេ (All clear).")
+    await safe_reply(update, context, "\n".join(lines), parse_mode="HTML")

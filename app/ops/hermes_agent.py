@@ -434,6 +434,18 @@ class HermesOpsAgent:
                     "geo",
                     f"Detected {blank_geo} blank province/district/commune pin(s) and {zero_dist} zero distance row(s).",
                 ))
+
+            # Check 3: Database Disk Quota Monitor (Aiven 1 GB quota)
+            from app.ops.playbooks import get_database_storage_report
+            cfg = get_settings()
+            storage = get_database_storage_report(self._session_factory)
+            if storage["pct_used"] >= float(cfg.DB_QUOTA_WARN_PCT or 85.0):
+                top_tbls = ", ".join(f"{t['name']}={t['mb']}MB" for t in storage["tables"][:3])
+                issues.append((
+                    "database",
+                    f"Database storage quota warning: {storage['total_mb']} MB / {storage['quota_mb']} MB "
+                    f"({storage['pct_used']}%). Top tables: {top_tbls}",
+                ))
         except Exception as exc:
             issues.append(("db", f"{type(exc).__name__}: {exc}"))
         finally:

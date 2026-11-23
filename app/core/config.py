@@ -118,6 +118,12 @@ class Settings(BaseSettings):
     HERMES_WATCHDOG_SECONDS: int = 60
     HERMES_REDEPLOY_COOLDOWN_SECONDS: int = 900
     HERMES_ERROR_TOPIC_ID: int | None = None
+    DB_QUOTA_MB: int = 1024
+    DB_QUOTA_WARN_PCT: float = 85.0
+    DB_QUOTA_URGENT_PCT: float = 90.0
+    DB_LOG_RETENTION_DAYS: int = 60
+    SECURITY_BRUTE_FORCE_LIMIT: int = 20
+    SECURITY_BLOCK_MINUTES: int = 30
     RENDER_API_KEY: str = ""
     RENDER_SERVICE_ID: str = ""
     RENDER_DEPLOY_HOOK: str = ""
