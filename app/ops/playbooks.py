@@ -33,6 +33,11 @@ def classify_playbook(component: str, error_text: str) -> tuple[str, str]:
             "db_pool_recovery",
             "ការតភ្ជាប់ Database ពេញ ឬដាច់ការតភ្ជាប់ (PostgreSQL connection pool exhaustion / dropped connection).",
         )
+    if any(k in msg for k in ("uniqueviolation", "duplicate key value violates unique constraint", "integrityerror")):
+        return (
+            "db_unique_conflict_recovery",
+            "ការបញ្ចូលទិន្នន័យស្ទួនគ្នាក្នុងពេលតែមួយ (Concurrent duplicate insert / UniqueViolation).",
+        )
     if component == "geo" or any(k in msg for k in ("blank province", "blank district", "blank commune", "zero distance", "leg_km")):
         return (
             "geo_and_distance_repair",
@@ -261,6 +266,27 @@ def playbook_osrm_route_fallback(cache_clear_fn: Callable | None = None) -> Play
     )
 
 
+def playbook_db_unique_conflict_recovery(session_factory: Callable = SessionLocal, target_engine=engine) -> PlaybookResult:
+    """Clear any rolled-back DB session state after a concurrent UniqueViolation and verify DB health 3x."""
+    try:
+        target_engine.dispose()
+    except Exception as exc:
+        logger.warning("Hermes db_unique_conflict_recovery dispose warning: %s", exc)
+
+    checks, ok = _verify_db_three_times(session_factory)
+    return PlaybookResult(
+        playbook_name="db_unique_conflict_recovery",
+        root_cause="ការបញ្ចូលទិន្នន័យស្ទួនគ្នាក្នុងពេលតែមួយ (Concurrent duplicate insert / UniqueViolation).",
+        resolution_steps=(
+            "បានសម្អាតស្ថានភាព Database session ដែលជាប់បន្ទាប់ពីការបញ្ចូលទិន្នន័យស្ទួន និងផ្ទៀងផ្ទាត់ការតភ្ជាប់ឡើងវិញ "
+            "(Reset rolled-back DB pool state after concurrent UniqueViolation and confirmed DB health)."
+        ),
+        verified_checks=checks,
+        healed=ok,
+        verification_note=f"{checks}/3 ការផ្ទៀងផ្ទាត់ PostgreSQL SELECT 1 ជោគជ័យ ({checks}/3 consecutive SELECT 1 checks passed).",
+    )
+
+
 def run_sync_playbook(
     playbook_name: str,
     *,
@@ -271,6 +297,8 @@ def run_sync_playbook(
     """Execute one allowlisted synchronous playbook by name."""
     if playbook_name == "db_pool_recovery":
         return playbook_db_pool_recovery(session_factory=session_factory, target_engine=target_engine)
+    if playbook_name == "db_unique_conflict_recovery":
+        return playbook_db_unique_conflict_recovery(session_factory=session_factory, target_engine=target_engine)
     if playbook_name == "geo_and_distance_repair":
         return playbook_geo_and_distance_repair(session_factory=session_factory)
     if playbook_name == "api_cache_reset":

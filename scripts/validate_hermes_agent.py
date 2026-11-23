@@ -120,9 +120,19 @@ async def run_tests() -> None:
     # 7. Test alert delivery to SA_Controll -> Detect Error topic
     test_res = await agent.send_test_alert(bot=bot)
     assert test_res["ok"] is True and test_res["topic_id"] == 412, test_res
+
+    # 8. UniqueViolation (concurrent group insert) -> auto-healed via db_unique_conflict_recovery
+    dup_err = RuntimeError(
+        'IntegrityError: (psycopg2.errors.UniqueViolation) duplicate key value violates unique constraint '
+        '"ix_telegram_groups_group_id" DETAIL: Key (group_id)=(-1002297502961) already exists.'
+    )
+    res_dup = await agent.handle_error("telegram_bot", dup_err, context_info="update_id=12345", bot=bot)
+    assert res_dup["status"] == "resolved" and res_dup["auto_healed"] is True, res_dup
+    assert res_dup["playbook"] == "db_unique_conflict_recovery" and res_dup["verified_checks"] == 3, res_dup
+
     eng.dispose()
     tmpdir.cleanup()
-    print("HERMES_AGENT_VALIDATION_OK: signature, Second Brain learning, 3x verify, circuit breaker, geo/dist watchdog, and Detect Error topic alerts all passed.")
+    print("HERMES_AGENT_VALIDATION_OK: signature, Second Brain learning, 3x verify, circuit breaker, geo/dist watchdog, UniqueViolation recovery, and Detect Error topic alerts all passed.")
 
 
 if __name__ == "__main__":

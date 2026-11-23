@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, func, or_, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -731,7 +732,18 @@ def register_group(
         group.group_name = group_name
         group.updated_at = now
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Concurrent Telegram update inserted the same group_id first.
+        db.rollback()
+        group = db.query(TelegramGroup).filter(TelegramGroup.group_id == group_id).first()
+        if group is None:
+            raise
+        if group_name and group.group_name != group_name:
+            group.group_name = group_name
+            group.updated_at = now
+            db.commit()
     db.refresh(group)
     if sync_members:
         sync_group_members_from_list(db, group_id, group_name)
