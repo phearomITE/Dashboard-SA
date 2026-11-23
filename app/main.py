@@ -35,6 +35,7 @@ from app.bot.handlers import (
     break_bot_2h,
     chatid,
     change_management,
+    db_purge,
     db_size,
     delete_pin,
     export_missing,
@@ -152,6 +153,7 @@ ALL_COMMANDS = {
     "set_error_topic": set_error_topic,
     "hermes_status": hermes_status,
     "db_size": db_size,
+    "db_purge": db_purge,
     "security_status": security_status,
 }
 

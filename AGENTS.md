@@ -43,5 +43,6 @@ If an issue falls outside Layer 1, Hermes MUST stop, record it in **Second Brain
 ## 3. Operator Telegram Commands
 - `/hermes_status` — Live Hermes AI state, Auto-Heal status, Topic ID, and Second Brain incident counts.
 - `/db_size` — Live Aiven PostgreSQL storage usage (`MB / 1024 MB`, `%`), active connections (`X / 20`), top tables by size, and any unused/orphan tables detected.
+- `/db_purge` — Safely purge old transient logs (>30 days: `missing_sale_photo_alerts`, `voice_reason_history`, old resolved `incident_memory` beyond top 50) + `VACUUM (ANALYZE)` without touching any core sales/check-in/roster/group/holiday/AL tables.
 - `/security_status` — Live Hermes Security Guard report (currently blocked IPs, total blocked requests, recent attack probes).
 - `/set_error_topic` — Bind `SA_Controll -> Detect Error` topic for all Hermes alerts.

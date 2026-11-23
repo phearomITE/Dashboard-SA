@@ -2963,7 +2963,38 @@ async def db_size(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
     else:
         lines.append("\n✅ គ្មានតារាងដែលមិនប្រើប្រាស់ទេ (0 unused tables).")
+    lines.append("\n💡 ប្រើ <code>/db_purge</code> ដើម្បីសម្អាត Log ចាស់ៗដោយសុវត្ថិភាព។")
     await safe_reply(update, context, "\n".join(lines), parse_mode="HTML")
+
+
+async def db_purge(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Safely purge old transient log rows (>30 days) and reclaim space without touching core sales/check-in data."""
+    if not claim_command(update, context, "db_purge"):
+        return
+    user = update.effective_user
+    user_id = getattr(user, "id", None)
+    controller_ids = {c.user_id for lst in CONTROLLERS_BY_REGION.values() for c in lst if c.user_id}
+    if user_id not in GLOBAL_MANAGEMENT_USER_IDS and user_id not in controller_ids:
+        await safe_reply(
+            update,
+            context,
+            "⛔ មានតែ Admin ឬ Regional Controller ប៉ុណ្ណោះដែលអាចប្រើ /db_purge បាន។",
+        )
+        return
+
+    from app.ops.playbooks import playbook_db_storage_cleanup
+
+    res = await asyncio.to_thread(playbook_db_storage_cleanup)
+    icon = "🟢" if res.healed else "🟡"
+    await safe_reply(
+        update,
+        context,
+        f"{icon} <b>សម្អាតទំហំ Database រួចរាល់ (Safe DB Purge Complete)</b>\n\n"
+        f"<b>សកម្មភាព (Resolution):</b> {escape(res.resolution_steps)}\n"
+        f"<b>ការផ្ទៀងផ្ទាត់ (Verification):</b> {escape(res.verification_note)}\n\n"
+        "🛡️ <i>ទិន្នន័យស្នូលទាំងអស់ (GPS Check-ins, Daily Sales Report, Roster, Groups, Controllers, Holidays, AL) ត្រូវបានរក្សាទុក 100% ។</i>",
+        parse_mode="HTML",
+    )
 
 
 async def security_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

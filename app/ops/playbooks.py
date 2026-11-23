@@ -475,9 +475,9 @@ def playbook_db_storage_cleanup(
     session_factory: Callable = SessionLocal,
     retention_days: int | None = None,
 ) -> PlaybookResult:
-    """Safely purge old transient log rows (>60 days) without ever touching core sales/check-in tables."""
+    """Safely purge old transient log rows (>30 days) without ever touching core sales/check-in tables."""
     cfg = get_settings()
-    days = max(30, int(retention_days or cfg.DB_LOG_RETENTION_DAYS or 60))
+    days = max(7, int(retention_days or min(30, cfg.DB_LOG_RETENTION_DAYS or 30)))
     cutoff = datetime.utcnow() - timedelta(days=days)
     before = get_database_storage_report(session_factory)
     purged_alerts = 0
@@ -485,7 +485,11 @@ def playbook_db_storage_cleanup(
     purged_incidents = 0
 
     db = session_factory()
+    dialect = ""
+    target_bind = None
     try:
+        target_bind = db.bind
+        dialect = getattr(getattr(target_bind, "dialect", None), "name", "")
         purged_alerts = (
             db.query(MissingSalePhotoAlert)
             .filter(MissingSalePhotoAlert.missed_at < cutoff)
@@ -518,6 +522,16 @@ def playbook_db_storage_cleanup(
     finally:
         db.close()
 
+    # Best-effort PostgreSQL VACUUM (ANALYZE) on cleaned log tables so disk space is reclaimed
+    if dialect == "postgresql" and target_bind is not None and (purged_alerts or purged_voice or purged_incidents):
+        try:
+            with target_bind.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+                conn.execute(text("VACUUM (ANALYZE) missing_sale_photo_alerts"))
+                conn.execute(text("VACUUM (ANALYZE) voice_reason_history"))
+                conn.execute(text("VACUUM (ANALYZE) incident_memory"))
+        except Exception as exc:
+            logger.warning("Hermes db_storage_cleanup VACUUM skipped: %s", exc)
+
     after = get_database_storage_report(session_factory)
     checks, ok = _verify_db_three_times(session_factory)
     total_purged = purged_alerts + purged_voice + purged_incidents
@@ -530,8 +544,8 @@ def playbook_db_storage_cleanup(
         resolution_steps=(
             f"បានសម្អាត Log ចាស់ៗលើស {days} ថ្ងៃដោយសុវត្ថិភាព: {total_purged} rows "
             f"(alerts={purged_alerts}, voice_logs={purged_voice}, old_incidents={purged_incidents}). "
-            f"ទំហំបច្ចុប្បន្ន: {after['total_mb']} MB / {after['quota_mb']} MB ({after['pct_used']}%). "
-            "Core sales & check-in tables untouched."
+            f"ទំហំមុន (Before): {before['total_mb']} MB -> ក្រោយ (After): {after['total_mb']} MB / {after['quota_mb']} MB ({after['pct_used']}%). "
+            "Core sales, GPS check-ins, roster, groups, holidays & AL untouched."
         ),
         verified_checks=checks,
         healed=ok,
