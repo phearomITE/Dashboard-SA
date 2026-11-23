@@ -132,9 +132,21 @@ def audit_health_and_render(cfg) -> dict:
 
         if not deploy_in_progress:
             try:
+                owner_id = ""
+                svc_r = httpx.get(
+                    f"https://api.render.com/v1/services/{service_id}",
+                    headers=headers,
+                    timeout=12.0,
+                )
+                if svc_r.status_code == 200:
+                    owner_id = str(svc_r.json().get("ownerId", "")).strip()
+
+                log_params: dict = {"resource": service_id, "limit": 80, "direction": "backward"}
+                if owner_id:
+                    log_params["ownerId"] = owner_id
                 log_r = httpx.get(
                     "https://api.render.com/v1/logs",
-                    params={"resource": service_id, "limit": 80, "direction": "backward"},
+                    params=log_params,
                     headers=headers,
                     timeout=15.0,
                 )
