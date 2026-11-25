@@ -295,6 +295,12 @@ class HermesOpsAgent:
                     )
             else:
                 playbook_name, root_cause = classify_playbook(component, raw_msg)
+                if playbook_name == "escalate_unknown":
+                    ai_diag = await asyncio.to_thread(self._diagnose_unknown_with_gemini_sync, component, raw_msg)
+                    if ai_diag:
+                        root_cause = ai_diag["root_cause"]
+                        if ai_diag.get("playbook") and ai_diag["playbook"] != "escalate_unknown":
+                            playbook_name = ai_diag["playbook"]
                 memory_note = (
                     f"Recurring incident #{past['id']} ({past['occurrence_count']}× seen)"
                     if past
@@ -436,6 +442,76 @@ class HermesOpsAgent:
             }
         finally:
             self._active_signatures.discard(signature)
+
+    def _diagnose_unknown_with_gemini_sync(self, component: str, raw_msg: str) -> dict | None:
+        """Optional Layer-2 LLM diagnosis for brand-new unknown errors when GEMINI_API_KEY is configured."""
+        import json
+        import os
+        import httpx
+
+        cfg = get_settings()
+        api_key = (cfg.GEMINI_API_KEY or os.getenv("GEMINI_API_KEY", "")).strip()
+        if not api_key:
+            return None
+
+        allowed_playbooks = {
+            "db_pool_recovery",
+            "db_unique_conflict_recovery",
+            "db_storage_cleanup",
+            "server_resource_relief",
+            "geo_and_distance_repair",
+            "api_cache_reset",
+            "osrm_route_fallback",
+            "full_system_recovery",
+            "escalate_unknown",
+        }
+        safe_err = sanitize_text(raw_msg, 600)
+        prompt = (
+            "You are Hermes AI Ops Agent for a Python FastAPI + Telegram Bot + PostgreSQL system.\n"
+            f"Component: {component}\n"
+            f"Sanitized error: {safe_err}\n\n"
+            "Return ONLY valid JSON with two keys:\n"
+            '{"playbook": "<one of: db_pool_recovery, db_unique_conflict_recovery, db_storage_cleanup, '
+            'server_resource_relief, geo_and_distance_repair, api_cache_reset, osrm_route_fallback, '
+            'full_system_recovery, escalate_unknown>", '
+            '"root_cause": "<concise bilingual Khmer + English root cause and suggested fix, max 220 chars>"}\n'
+            "Use escalate_unknown for code bugs or anything uncertain."
+        )
+        model = (cfg.GEMINI_MODEL or "gemini-2.5-flash").strip()
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        try:
+            resp = httpx.post(
+                url,
+                params={"key": api_key},
+                json={"contents": [{"parts": [{"text": prompt}]}]},
+                timeout=8.0,
+            )
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            text_out = (
+                data.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text", "")
+                .strip()
+            )
+            if not text_out:
+                return None
+            # Strip optional markdown code fences
+            if text_out.startswith("```"):
+                text_out = re.sub(r"^```(?:json)?\s*|\s*```$", "", text_out, flags=re.IGNORECASE | re.DOTALL).strip()
+            parsed = json.loads(text_out)
+            pb = str(parsed.get("playbook", "escalate_unknown")).strip()
+            rc = sanitize_text(str(parsed.get("root_cause", "")).strip(), 240)
+            if pb not in allowed_playbooks:
+                pb = "escalate_unknown"
+            if not rc:
+                return None
+            return {"playbook": pb, "root_cause": f"🧠 AI Diagnosis: {rc}"}
+        except Exception as exc:
+            logger.debug("Hermes Gemini diagnosis skipped: %s", exc)
+            return None
 
     async def _run_telethon_playbook(self) -> PlaybookResult:
         from app.services.telethon_recovery import recover_today_if_configured, telethon_is_configured

@@ -130,6 +130,8 @@ class Settings(BaseSettings):
     RENDER_API_KEY: str = ""
     RENDER_SERVICE_ID: str = ""
     RENDER_DEPLOY_HOOK: str = ""
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-2.5-flash"
     APP_HEALTH_URL: str = "https://dashboard-sa.onrender.com/healthz"
 
     # Ignore legacy .env keys from earlier releases and accept UTF-8 files

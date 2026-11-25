@@ -49,3 +49,5 @@ services:
         sync: false
       - key: RENDER_DEPLOY_HOOK
         sync: false
+      - key: GEMINI_API_KEY
+        sync: false
