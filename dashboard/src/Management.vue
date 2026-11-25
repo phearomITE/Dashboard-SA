@@ -52,6 +52,7 @@ async function runTelethonRecovery(){
   catch(e){recError.value=e.message}finally{recBusy.value=false}
 }
 const holidayYear=ref(String((s.data.now||'2026').slice(0,4)))
+const todayIso=computed(()=>String(s.data.now||'').slice(0,10))
 const holidayEditId=ref(null),holidayDate=ref(''),holidayName=ref(''),holidayBusy=ref(false),holidayError=ref('')
 const allHolidays=computed(()=>s.data.bot_rules?.holidays||[])
 const holidayYears=computed(()=>{
@@ -268,39 +269,42 @@ async function submitUploadMaster(){
       <div class="setting-row" style="align-items:flex-start">
         <span class="icon-tile blue"><CalendarClock :size="19"/></span>
         <div style="flex:1;min-width:0">
-          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
-            <strong>Cambodia Public Holidays (Khmer Calendar Auto-Skip)</strong>
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-              <div style="display:inline-flex;background:#f1f5f9;border-radius:8px;padding:2px;gap:2px">
-                <button v-for="yr in holidayYears" :key="yr" type="button" class="btn" :style="holidayYear===yr?'background:#fff;color:#0f5132;border:none;padding:4px 10px;font-size:12px':'background:transparent;border:none;padding:4px 10px;font-size:12px;color:#475569'" @click="holidayYear=yr">{{yr}}</button>
-                <button type="button" class="btn" :style="holidayYear==='all'?'background:#fff;color:#0f5132;border:none;padding:4px 10px;font-size:12px':'background:transparent;border:none;padding:4px 10px;font-size:12px;color:#475569'" @click="holidayYear='all'">All ({{allHolidays.length}})</button>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+            <div>
+              <strong>Cambodia Public Holidays (Khmer Calendar Auto-Skip)</strong>
+              <small style="display:block;margin-top:2px">Showing {{filteredHolidays.length}} Cambodia public holidays ({{holidayYear==='all'?'all years':holidayYear}}). Add, edit, or remove any holiday date below — changes apply immediately to Miss Report alerts.</small>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <div style="display:inline-flex;background:#f1f5f9;border-radius:999px;padding:3px;gap:2px">
+                <button v-for="yr in holidayYears" :key="yr" type="button" class="btn" :style="holidayYear===yr?'background:#14532d;color:#ffffff;border:none;border-radius:999px;padding:5px 14px;font-size:12px;font-weight:700':'background:transparent;border:none;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:600;color:#475569'" @click="holidayYear=yr">{{yr}}</button>
+                <button type="button" class="btn" :style="holidayYear==='all'?'background:#14532d;color:#ffffff;border:none;border-radius:999px;padding:5px 14px;font-size:12px;font-weight:700':'background:transparent;border:none;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:600;color:#475569'" @click="holidayYear='all'">All ({{allHolidays.length}})</button>
               </div>
               <span class="badge" :class="s.data.bot_rules?.skip_cambodia_holidays!==false?'teal':'gray'"><i></i>{{s.data.bot_rules?.skip_cambodia_holidays!==false?'Auto-skip ON':'OFF'}}</span>
             </div>
           </div>
-          <small v-if="s.data.bot_rules?.today_holiday">Today is a Cambodia public holiday: <strong>{{s.data.bot_rules.today_holiday}}</strong> — Miss Report alerts are automatically paused while 24/7 tracking continues.</small>
-          <small v-else>Showing {{filteredHolidays.length}} Cambodia public holidays ({{holidayYear==='all'?'all years':holidayYear}}). Add, edit, or remove any holiday date below — changes apply immediately to Miss Report alerts.</small>
-          <form @submit.prevent="saveHoliday" style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:10px;background:#f8fafc">
+          <form @submit.prevent="saveHoliday" style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin-top:12px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:#f8fafc">
             <label style="display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:600;color:#475569">Date
-              <input v-model="holidayDate" type="date" required style="height:34px;padding:0 8px;border:1px solid var(--line);border-radius:7px;background:#fff;font-size:12.5px">
+              <input v-model="holidayDate" type="date" required style="height:36px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:12.5px">
             </label>
-            <label style="display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:600;color:#475569;flex:1;min-width:200px">Holiday name
-              <input v-model.trim="holidayName" type="text" required maxlength="200" placeholder="e.g. Khmer New Year (Day 1)" style="height:34px;padding:0 10px;border:1px solid var(--line);border-radius:7px;background:#fff;font-size:12.5px">
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:600;color:#475569;flex:1;min-width:220px">Holiday name
+              <input v-model.trim="holidayName" type="text" required maxlength="200" placeholder="e.g. Khmer New Year (Day 1)" style="height:36px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:12.5px">
             </label>
-            <button type="submit" class="primary" :disabled="holidayBusy" style="height:34px">{{holidayBusy?'Saving…':(holidayEditId?'Save changes':'+ Add holiday')}}</button>
-            <button v-if="holidayEditId" type="button" class="btn" :disabled="holidayBusy" style="height:34px" @click="cancelHolidayEdit">Cancel</button>
+            <button type="submit" class="primary" :disabled="holidayBusy" style="height:36px;padding:0 16px;border-radius:8px">{{holidayBusy?'Saving…':(holidayEditId?'Save changes':'+ Add holiday')}}</button>
+            <button v-if="holidayEditId" type="button" class="btn" :disabled="holidayBusy" style="height:36px;border-radius:8px" @click="cancelHolidayEdit">Cancel</button>
           </form>
           <p v-if="holidayError" class="error-text" role="alert" style="margin-top:6px">{{holidayError}}</p>
-          <div v-if="filteredHolidays.length" style="margin-top:10px;display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px;max-height:360px;overflow-y:auto;padding-right:2px">
-            <div v-for="h in filteredHolidays" :key="h.id" style="border:1px solid var(--line);border-radius:9px;padding:8px 10px;font-size:12px;background:#ffffff;display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
-              <div style="min-width:0">
-                <strong>{{h.date}}</strong> <span style="color:#64748b">({{h.weekday}})</span><br>
-                <span style="color:#0f172a;display:block;margin-top:2px">{{h.name}}</span>
+          <div v-if="filteredHolidays.length" style="margin-top:14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:10px">
+            <div v-for="h in filteredHolidays" :key="h.id" :style="h.date===todayIso
+              ?'border:1.5px solid #16a34a;border-radius:10px;padding:10px 12px;font-size:12px;background:#ecfdf5;box-shadow:0 1px 3px rgba(22,163,74,0.12);display:flex;flex-direction:column;gap:6px'
+              :'border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;font-size:12px;background:#ffffff;display:flex;flex-direction:column;gap:6px'">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                <strong style="color:#0f172a;font-size:12px">{{h.date}} ({{h.weekday}})</strong>
+                <div style="display:flex;gap:2px;flex-shrink:0">
+                  <button type="button" class="icon" title="Edit holiday" aria-label="Edit holiday" :disabled="holidayBusy" style="padding:3px;color:#64748b" @click="editHoliday(h)"><Pencil :size="13"/></button>
+                  <button type="button" class="icon" title="Delete holiday" aria-label="Delete holiday" :disabled="holidayBusy" style="padding:3px;color:#64748b" @click="removeHoliday(h)"><Trash2 :size="13"/></button>
+                </div>
               </div>
-              <div style="display:flex;gap:4px;flex-shrink:0">
-                <button type="button" class="icon" title="Edit holiday" aria-label="Edit holiday" :disabled="holidayBusy" @click="editHoliday(h)"><Pencil :size="13"/></button>
-                <button type="button" class="icon" title="Delete holiday" aria-label="Delete holiday" :disabled="holidayBusy" @click="removeHoliday(h)"><Trash2 :size="13"/></button>
-              </div>
+              <span :style="h.date===todayIso?'color:#15803d;font-weight:500;font-size:11.5px;line-height:1.35':'color:#64748b;font-size:11.5px;line-height:1.35'">{{h.name}}</span>
             </div>
           </div>
         </div>
