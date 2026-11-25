@@ -4,6 +4,7 @@
 
 **24/7 Telegram Field Tracking Bot, Real-Time Operations Dashboard, and 7-Layer Autonomous Self-Healing AI Agent**
 
+[![CI](https://github.com/phearomITE/Dashboard-SA/actions/workflows/ci.yml/badge.svg)](https://github.com/phearomITE/Dashboard-SA/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Vue 3](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white)](https://vuejs.org/)
