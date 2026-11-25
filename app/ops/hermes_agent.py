@@ -36,6 +36,7 @@ class HermesOpsAgent:
 
     MAX_ATTEMPTS_PER_WINDOW = 3
     COOLDOWN_WINDOW_SECONDS = 1800  # 30 minutes
+    ESCALATION_ALERT_COOLDOWN_SECONDS = 900  # 15 minutes dedupe for repeated escalated alerts
 
     def __init__(
         self,
@@ -48,6 +49,7 @@ class HermesOpsAgent:
         self._bot = None
         self._cache_clear_fn: Callable | None = None
         self._attempt_history: dict[str, deque[float]] = defaultdict(deque)
+        self._last_escalated_alert_at: dict[str, float] = {}
         self._active_signatures: set[str] = set()
         self.last_watchdog_at = None
         self.current_state = "healthy"  # healthy | healing | escalated
@@ -313,17 +315,21 @@ class HermesOpsAgent:
                     else "Unknown error pattern; escalated for safe review."
                 )
                 self.current_state = "escalated"
-                detected_text = format_detected_message(
-                    component=component,
-                    detected_at=detected_at,
-                    symptoms=symptoms,
-                    investigation=investigation,
-                    cause=root_cause,
-                    next_action=reason,
-                    memory_note=memory_note,
-                    severity=severity,
-                )
-                await send_detect_error_alert(active_bot, detected_text, chat_id=chat_id, topic_id=topic_id)
+                now_mono = time.monotonic()
+                last_sent = self._last_escalated_alert_at.get(signature, 0.0)
+                if (now_mono - last_sent) >= self.ESCALATION_ALERT_COOLDOWN_SECONDS or last_sent == 0.0:
+                    detected_text = format_detected_message(
+                        component=component,
+                        detected_at=detected_at,
+                        symptoms=symptoms,
+                        investigation=investigation,
+                        cause=root_cause,
+                        next_action=reason,
+                        memory_note=memory_note,
+                        severity=severity,
+                    )
+                    await send_detect_error_alert(active_bot, detected_text, chat_id=chat_id, topic_id=topic_id)
+                    self._last_escalated_alert_at[signature] = now_mono
                 inc_id, occ = await asyncio.to_thread(
                     self._record_incident_sync,
                     signature=signature,

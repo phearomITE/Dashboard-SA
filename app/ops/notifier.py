@@ -13,6 +13,10 @@ logger = get_logger(__name__)
 _SECRET_RE = re.compile(
     r"(postgres(?:ql)?://[^:\s]+:)([^@\s]+)(@)|"
     r"(AVNS_[A-Za-z0-9_-]+)|"
+    r"(npg_[A-Za-z0-9_-]+)|"
+    r"(rnd_[A-Za-z0-9_-]+)|"
+    r"(AIza[A-Za-z0-9_-]{20,})|"
+    r"([?&]key=)([A-Za-z0-9_-]{6,})|"
     r"(1BVts[A-Za-z0-9_=-]{20,})|"
     r"(\b\d{8,12}:[A-Za-z0-9_-]{30,}\b)",
     re.IGNORECASE,
@@ -24,10 +28,14 @@ def sanitize_text(raw: str | None, max_len: int = 420) -> str:
     text = (raw or "").strip()
     if not text:
         return ""
-    text = _SECRET_RE.sub(
-        lambda m: f"{m.group(1)}***{m.group(3)}" if m.group(1) else "***REDACTED***",
-        text,
-    )
+    def _mask(m: re.Match) -> str:
+        if m.group(1):
+            return f"{m.group(1)}***{m.group(3)}"
+        if m.group(8):
+            return f"{m.group(8)}***REDACTED***"
+        return "***REDACTED***"
+
+    text = _SECRET_RE.sub(_mask, text)
     text = " ".join(text.split())
     if len(text) > max_len:
         return text[: max_len - 1] + "…"

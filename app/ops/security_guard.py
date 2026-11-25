@@ -34,7 +34,9 @@ EXEMPT_PATHS = {"/healthz", "/", "/favicon.ico"}
 
 
 class HermesSecurityGuard:
-    """In-memory IP rate/probe blocker with TTL and Telegram Detect Error alerting."""
+    """In-memory IP rate/probe blocker with TTL, bounded memory, and Telegram Detect Error alerting."""
+
+    MAX_TRACKED_IPS = 5000
 
     def __init__(self) -> None:
         self._blocked_until: dict[str, tuple[float, str]] = {}
@@ -46,6 +48,15 @@ class HermesSecurityGuard:
         expired = [ip for ip, (until, _) in self._blocked_until.items() if until <= now]
         for ip in expired:
             self._blocked_until.pop(ip, None)
+
+    def _prune_suspicious_buckets(self, now: float) -> None:
+        """Evict stale (>60s) IP buckets and enforce MAX_TRACKED_IPS so scans cannot bloat 512MB RAM."""
+        stale = [ip for ip, b in self._suspicious_hits.items() if not b or (now - b[-1]) > 60.0]
+        for ip in stale:
+            self._suspicious_hits.pop(ip, None)
+        while len(self._suspicious_hits) >= self.MAX_TRACKED_IPS:
+            oldest_ip = next(iter(self._suspicious_hits))
+            self._suspicious_hits.pop(oldest_ip, None)
 
     def is_blocked(self, ip: str) -> tuple[bool, str]:
         if not ip or ip in EXEMPT_IPS:
@@ -81,6 +92,8 @@ class HermesSecurityGuard:
         cfg = get_settings()
         limit = max(8, int(cfg.SECURITY_BRUTE_FORCE_LIMIT or 20))
         now = time.time()
+        if ip not in self._suspicious_hits and len(self._suspicious_hits) >= self.MAX_TRACKED_IPS:
+            self._prune_suspicious_buckets(now)
         bucket = self._suspicious_hits.setdefault(ip, deque())
         bucket.append(now)
         while bucket and (now - bucket[0]) > 60.0:

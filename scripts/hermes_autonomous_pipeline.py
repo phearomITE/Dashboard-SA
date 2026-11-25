@@ -223,7 +223,7 @@ def check_guardrails() -> tuple[bool, str]:
     return True, ", ".join(changed_files)
 
 
-def append_memory(summary: str, error_excerpt: str, files_changed: str) -> None:
+def append_memory(summary: str, error_excerpt: str, files_changed: str, max_entries: int = 40) -> None:
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     entry = (
         f"\n### Autonomous Fix ({now_str}) — {summary}\n"
@@ -233,6 +233,20 @@ def append_memory(summary: str, error_excerpt: str, files_changed: str) -> None:
     )
     with MEMORY_FILE.open("a", encoding="utf-8") as fh:
         fh.write(entry)
+
+    # Keep hermes_memory.md bounded (preserve header + latest max_entries autonomous fixes)
+    try:
+        marker = "## Autonomous Pipeline Fix Log"
+        content = MEMORY_FILE.read_text(encoding="utf-8")
+        if marker in content:
+            head, tail = content.split(marker, 1)
+            blocks = [b for b in tail.split("\n### Autonomous Fix ") if b.strip()]
+            if len(blocks) > max_entries + 1:
+                kept = [blocks[0]] + blocks[-max_entries:]
+                rebuilt = head + marker + kept[0] + "".join("\n### Autonomous Fix " + b for b in kept[1:])
+                MEMORY_FILE.write_text(rebuilt, encoding="utf-8")
+    except Exception:
+        pass
 
 
 def notify_telegram_topic(cfg, message: str) -> None:

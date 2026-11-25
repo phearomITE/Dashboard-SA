@@ -30,10 +30,15 @@ class _FakeBot:
 
 
 async def run_tests() -> None:
-    # 1. Secret redaction check
-    sanitized = sanitize_text("postgres://avnadmin:AVNS_Secret123@host:14996/db token 123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefg")
-    assert "AVNS_Secret123" not in sanitized, sanitized
-    assert "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefg" not in sanitized, sanitized
+    # 1. Secret redaction check (Aiven, Neon, Render API/Hook, Gemini, Telegram token)
+    sanitized = sanitize_text(
+        "postgres://avnadmin:AVNS_Secret123@host:14996/db "
+        "npg_NeonPass999 rnd_RenderKey888 AIzaSyDummyGeminiKey1234567890 "
+        "https://api.render.com/deploy/srv-abc?key=HookSecret777 "
+        "token 123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefg"
+    )
+    for secret in ("AVNS_Secret123", "npg_NeonPass999", "rnd_RenderKey888", "AIzaSyDummyGeminiKey1234567890", "HookSecret777", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefg"):
+        assert secret not in sanitized, (secret, sanitized)
 
     # 2. Signature normalization check
     sig1 = HermesOpsAgent.normalize_signature("db", "QueuePool timeout at 2026-11-22 10:35:22 pid=101")
@@ -77,11 +82,16 @@ async def run_tests() -> None:
     res2 = await agent.handle_error("dashboard_api", err, context_info="GET /api/live-map", bot=bot)
     assert res2["status"] == "resolved" and res2["matched_memory"] is True and res2["occurrences"] == 2, res2
 
-    # 5. 3rd occurrence still allowed; 4th occurrence hits circuit breaker -> escalated
+    # 5. 3rd occurrence still allowed; 4th occurrence hits circuit breaker -> escalated; 5th deduped (no alert spam)
     res3 = await agent.handle_error("dashboard_api", err, bot=bot)
     assert res3["status"] == "resolved" and res3["occurrences"] == 3, res3
+    sent_before_cb = len(bot.sent)
     res4 = await agent.handle_error("dashboard_api", err, bot=bot)
     assert res4["status"] == "escalated" and res4["occurrences"] == 4, res4
+    assert len(bot.sent) == sent_before_cb + 1, (len(bot.sent), sent_before_cb)
+    res5 = await agent.handle_error("dashboard_api", err, bot=bot)
+    assert res5["status"] == "escalated" and res5["occurrences"] == 5, res5
+    assert len(bot.sent) == sent_before_cb + 1, "Expected 15-min escalation dedupe to suppress repeat alert"
 
     # 6. Watchdog auto-detects & repairs blank Province/District/Commune + leg_km=0.0
     db = Session()
