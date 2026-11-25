@@ -3028,3 +3028,91 @@ async def security_status(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     else:
         lines.append("\n✅ គ្មានការវាយប្រហារ ឬ IP ត្រូវបានប្លុកទេ (All clear).")
     await safe_reply(update, context, "\n".join(lines), parse_mode="HTML")
+
+
+async def _set_miss_alert_followup(update: Update, context: ContextTypes.DEFAULT_TYPE, enabled: bool | None) -> None:
+    user = update.effective_user
+    user_id = getattr(user, "id", None)
+    controller_ids = {c.user_id for lst in CONTROLLERS_BY_REGION.values() for c in lst if c.user_id}
+    if user_id not in GLOBAL_MANAGEMENT_USER_IDS and user_id not in controller_ids:
+        await safe_reply(
+            update,
+            context,
+            "⛔ មានតែ Admin ឬ Regional Controller ប៉ុណ្ណោះដែលអាចបិទ/បើក Missing Report alert បាន។",
+        )
+        return
+
+    db = SessionLocal()
+    try:
+        prefs = db.get(MonitoringPreferences, 1)
+        if prefs is None:
+            prefs = MonitoringPreferences(id=1)
+            db.add(prefs)
+        if enabled is not None:
+            prefs.missing_report_followup_enabled = enabled
+            db.commit()
+        current = prefs.missing_report_followup_enabled is not False
+    finally:
+        db.close()
+
+    if enabled is None:
+        status_txt = "🟢 បើក (ON)" if current else "🔕 បិទ (OFF — Stopped)"
+        await safe_reply(
+            update,
+            context,
+            f"📋 <b>Missing Report follow-up: {status_txt}</b>\n\n"
+            "• ប្រើ <code>/stop_miss_alert</code> ដើម្បីបិទតែការជូនដំណឹង SA ខកខានផ្ញើរបាយការណ៍\n"
+            "• ប្រើ <code>/start_miss_alert</code> ដើម្បីបើកការជូនដំណឹងឡើងវិញ\n"
+            "<i>(Check-in 24/7, Live Map, Report Daily និង Hermes AI នៅតែដំណើរការធម្មតា)</i>",
+            parse_mode="HTML",
+        )
+        return
+
+    if current:
+        await safe_reply(
+            update,
+            context,
+            "🟢 <b>បានបើក Missing Report follow-up ឡើងវិញហើយ!</b>\n"
+            "Bot នឹងចាប់ផ្ដើមផ្ញើដំណឹង SA ខកខានផ្ញើរបាយការណ៍តាមម៉ោងធ្វើការ (Mon–Fri) ធម្មតាវិញ។",
+            parse_mode="HTML",
+        )
+    else:
+        await safe_reply(
+            update,
+            context,
+            "🔕 <b>បានបិទតែ Missing Report follow-up រួចរាល់! (SA Miss Alert Stopped)</b>\n"
+            "• Bot នឹង<b>មិនផ្ញើដំណឹង SA ខកខានផ្ញើរបាយការណ៍</b>ទេ រហូតដល់អ្នកបើកវិញ (<code>/start_miss_alert</code> ឬក្នុង Dashboard → Settings)។\n"
+            "• ការរក្សាទុក Check-in/Photo 24/7, Live Map, Report Daily និង Hermes AI <b>នៅតែដំណើរការធម្មតា</b>។",
+            parse_mode="HTML",
+        )
+
+
+async def stop_miss_alert(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Stop ONLY SA missing-report follow-up alerts while keeping 24/7 tracking active."""
+    if not claim_command(update, context, "stop_miss_alert"):
+        return
+    await _set_miss_alert_followup(update, context, False)
+
+
+async def start_miss_alert(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Resume SA missing-report follow-up alerts."""
+    if not claim_command(update, context, "start_miss_alert"):
+        return
+    await _set_miss_alert_followup(update, context, True)
+
+
+async def miss_alert_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Show or toggle SA missing-report follow-up alerts: /miss_alert [on|off]."""
+    if not claim_command(update, context, "miss_alert"):
+        return
+    arg = (context.args[0].strip().lower() if context.args else "")
+    if not arg and update.effective_message and update.effective_message.text:
+        parts = update.effective_message.text.strip().split()
+        if len(parts) > 1:
+            arg = parts[1].strip().lower()
+    if arg in {"off", "stop", "0", "disable", "pause"}:
+        await _set_miss_alert_followup(update, context, False)
+    elif arg in {"on", "start", "1", "enable", "resume"}:
+        await _set_miss_alert_followup(update, context, True)
+    else:
+        await _set_miss_alert_followup(update, context, None)

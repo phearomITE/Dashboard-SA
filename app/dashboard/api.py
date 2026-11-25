@@ -878,6 +878,22 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
         db.add(prefs)
         return {"ok": True}
 
+    @app.put("/api/monitoring/missing-report-followup")
+    def monitoring_missing_report_followup(body: Toggle, db=Depends(write)):
+        prefs = db.get(MonitoringPreferences, 1) or MonitoringPreferences(id=1)
+        prefs.missing_report_followup_enabled = body.enabled
+        db.add(prefs)
+        api_cache.clear()
+        return {
+            "ok": True,
+            "missing_report_followup_enabled": body.enabled,
+            "message": (
+                "Missing Report follow-up alerts turned ON."
+                if body.enabled
+                else "Missing Report follow-up alerts stopped (24/7 check-in tracking still active)."
+            ),
+        }
+
     @app.put("/api/monitoring/break")
     def monitoring_break(body: BotBreak, db=Depends(write)):
         prefs = db.get(MonitoringPreferences, 1) or MonitoringPreferences(id=1)

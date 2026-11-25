@@ -41,6 +41,7 @@ from app.bot.handlers import (
     export_missing,
     export_sa_list,
     hermes_status,
+    miss_alert_toggle,
     myid,
     pin,
     remove_sa,
@@ -56,7 +57,9 @@ from app.bot.handlers import (
     set_error_topic,
     setup_group,
     start,
+    start_miss_alert,
     status,
+    stop_miss_alert,
     sync_sa_list,
     test_afternoon,
     test_alert,
@@ -155,6 +158,9 @@ ALL_COMMANDS = {
     "db_size": db_size,
     "db_purge": db_purge,
     "security_status": security_status,
+    "stop_miss_alert": stop_miss_alert,
+    "start_miss_alert": start_miss_alert,
+    "miss_alert": miss_alert_toggle,
 }
 
 

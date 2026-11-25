@@ -29,6 +29,7 @@ class MonitoringPreferences(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     alerts_enabled: Mapped[bool] = mapped_column(default=True)
+    missing_report_followup_enabled: Mapped[bool] = mapped_column(default=True)
     controller_alerts_enabled: Mapped[bool] = mapped_column(default=True)
     controller_alert_group_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=-1004464440125)
     bot_paused_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=False), nullable=True)

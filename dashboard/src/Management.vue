@@ -10,6 +10,14 @@ const query=ref(''), status=ref('All statuses'), region=ref('All regions'), deal
 const uploadOpen=ref(false),masterFile=ref(null),uploadBusy=ref(false),uploadError=ref('')
 const controllerGroupId=ref(s.data.controller_alert_group_id||'-1004464440125'), controllerAlertsEnabled=ref(s.data.controller_alerts_enabled),settingsBusy=ref(false),settingsError=ref('')
 const breakBusy=ref(false), breakError=ref('')
+const missFollowupBusy=ref(false)
+async function toggleMissFollowup(){
+  if(missFollowupBusy.value)return
+  missFollowupBusy.value=true
+  const next=s.data.missing_report_followup_enabled===false
+  try{await save('monitoring/missing-report-followup','PUT',{enabled:next})}
+  finally{missFollowupBusy.value=false}
+}
 const breakActive=computed(()=>Boolean(s.data.bot_paused_until&&new Date(s.data.bot_paused_until)>new Date(s.data.now||Date.now())))
 const breakMode=ref(breakActive.value?'on':'off'), breakAmount=ref(1), breakUnit=ref('hours')
 watch(breakActive,v=>{breakMode.value=v?'on':'off'})
@@ -215,6 +223,8 @@ async function submitUploadMaster(){
     <section class="panel padded settings-panel"><div class="panel-head"><div><h2>Alert delivery</h2><p>Control scheduled missing-report notifications across groups.</p></div><Bell class="quiet"/></div>
       <div class="setting-row"><span class="icon-tile teal"><Radio :size="19"/></span><div><strong>Scheduled alerts</strong><small>{{s.data.alerts_enabled?'Scheduled checks can send Telegram alerts.':'Scheduled notifications are paused.'}}</small></div>
         <button class="toggle" role="switch" aria-label="Scheduled alerts" :aria-checked="s.data.alerts_enabled" @click="s.form={type:'monitoring'}"><i/></button></div>
+      <div class="setting-row"><span class="icon-tile teal"><Bell :size="19"/></span><div><strong>Missing Report follow-up</strong><small>{{s.data.missing_report_followup_enabled!==false?'SA missing-report follow-up alerts are active.':'SA missing-report alerts are stopped (24/7 check-in tracking & Hermes AI stay active).'}}</small></div>
+        <button class="toggle" role="switch" aria-label="Missing Report follow-up" :aria-checked="s.data.missing_report_followup_enabled!==false" :disabled="missFollowupBusy" @click="toggleMissFollowup"><i/></button></div>
       <div class="setting-row"><span class="icon-tile violet"><Clock3 :size="19"/></span><div><strong>Bot break</strong><small>{{breakActive?`Automatic alerts paused until ${breakUntilLabel}${s.data.bot_pause_reason?' · '+s.data.bot_pause_reason:''}`:'Automatic alerts are active. Check-in photos & pins always stay saved.'}}</small></div>
         <form class="flex items-center gap-2 ml-auto" style="flex-wrap:wrap" @submit.prevent="saveBotBreak">
           <select v-model="breakMode" aria-label="Bot break option" style="border:1px solid var(--line);border-radius:7px;padding:6px 8px;font-size:12px">

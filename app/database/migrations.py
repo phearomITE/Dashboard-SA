@@ -67,10 +67,33 @@ def _apply_hermes_migration() -> None:
             )
 
 
+def _apply_miss_followup_migration() -> None:
+    """Add missing_report_followup_enabled column on monitoring_preferences."""
+    with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            conn.execute(text("SET LOCAL lock_timeout = '5000ms'"))
+        cols = _columns(conn, "monitoring_preferences")
+        if cols and "missing_report_followup_enabled" not in cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE monitoring_preferences "
+                    "ADD COLUMN missing_report_followup_enabled BOOLEAN NOT NULL DEFAULT TRUE"
+                )
+            )
+        if "applied_sa_masters" in inspect(conn).get_table_names():
+            conn.execute(
+                text(
+                    "INSERT INTO applied_sa_masters (version) "
+                    "VALUES ('schema-2026-11-25-miss-followup') ON CONFLICT DO NOTHING"
+                )
+            )
+
+
 def add_missing_columns() -> None:
     has_2026_11_17 = False
     has_2026_11_18 = False
     has_hermes = False
+    has_miss_followup = False
     try:
         with engine.connect() as chk:
             versions = {
@@ -78,24 +101,30 @@ def add_missing_columns() -> None:
                 for row in chk.execute(
                     text(
                         "SELECT version FROM applied_sa_masters "
-                        "WHERE version IN ('schema-2026-11-17', 'schema-2026-11-18-employee-id', 'schema-2026-11-22-hermes-ops')"
+                        "WHERE version IN ('schema-2026-11-17', 'schema-2026-11-18-employee-id', 'schema-2026-11-22-hermes-ops', 'schema-2026-11-25-miss-followup')"
                     )
                 ).fetchall()
             }
             has_2026_11_17 = "schema-2026-11-17" in versions
             has_2026_11_18 = "schema-2026-11-18-employee-id" in versions
             has_hermes = "schema-2026-11-22-hermes-ops" in versions
+            has_miss_followup = "schema-2026-11-25-miss-followup" in versions
     except Exception:
         pass
 
+    if has_2026_11_18 and has_hermes and has_miss_followup:
+        return
     if has_2026_11_18 and has_hermes:
+        _apply_miss_followup_migration()
         return
     if has_2026_11_18:
         _apply_hermes_migration()
+        _apply_miss_followup_migration()
         return
     if has_2026_11_17:
         _apply_employee_id_migration()
         _apply_hermes_migration()
+        _apply_miss_followup_migration()
         return
 
     inspector = inspect(engine)

@@ -114,6 +114,7 @@ def snapshot(db, online, preview):
     )
     return dict(now=now, master_date=None if preview else "2026-11-14", timezone=settings_obj.APP_TIMEZONE, online=online, preview=preview,
                 alerts_enabled=prefs is None or prefs.alerts_enabled,
+                missing_report_followup_enabled=prefs is None or (getattr(prefs, "missing_report_followup_enabled", True) is not False),
                 bot_paused_until=bot_paused_until,
                 bot_pause_reason=bot_pause_reason,
                 controller_alerts_enabled=prefs is None or prefs.controller_alerts_enabled,

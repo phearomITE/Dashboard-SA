@@ -222,6 +222,9 @@ def _bot_break_active(db, preferences: MonitoringPreferences | None, now: dateti
         return False
     if not preferences.alerts_enabled:
         return True
+    if getattr(preferences, "missing_report_followup_enabled", True) is False:
+        logger.info("Missing Report follow-up is turned OFF. Skipping SA missing-report alerts.")
+        return True
     paused_until = getattr(preferences, "bot_paused_until", None)
     if paused_until is None:
         return False
