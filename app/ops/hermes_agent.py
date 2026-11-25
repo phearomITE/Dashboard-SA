@@ -108,25 +108,78 @@ class HermesOpsAgent:
         finally:
             db.close()
 
-    def _lookup_memory_sync(self, signature: str) -> dict | None:
+    @staticmethod
+    def _text_similarity(a: str, b: str) -> float:
+        """Compute hybrid character + token semantic similarity in [0.0, 1.0]."""
+        from difflib import SequenceMatcher
+        import re
+
+        na = re.sub(r"\s+", " ", (a or "").lower()).strip()
+        nb = re.sub(r"\s+", " ", (b or "").lower()).strip()
+        if not na or not nb:
+            return 0.0
+        seq_ratio = SequenceMatcher(None, na[:400], nb[:400]).ratio()
+        ta = set(re.findall(r"[a-z0-9_]+", na))
+        tb = set(re.findall(r"[a-z0-9_]+", nb))
+        jaccard = (len(ta & tb) / len(ta | tb)) if (ta and tb) else 0.0
+        return max(seq_ratio, jaccard)
+
+    def _lookup_memory_sync(self, signature: str, raw_msg: str = "", component: str = "") -> dict | None:
         db = self._session_factory()
         try:
+            # 1. Exact signature match
             row = (
                 db.query(IncidentMemory)
                 .filter(IncidentMemory.error_signature == signature)
                 .order_by(IncidentMemory.resolved_at.desc(), IncidentMemory.id.desc())
                 .first()
             )
-            if row is None:
+            if row is not None:
+                return {
+                    "id": row.id,
+                    "playbook_name": row.playbook_name,
+                    "root_cause": row.root_cause,
+                    "occurrence_count": row.occurrence_count,
+                    "status": row.status,
+                    "auto_healed": row.auto_healed,
+                    "match_type": "exact",
+                    "similarity": 1.0,
+                }
+
+            # 2. Priority 2: Semantic Similarity Search (>= 80% match to past solved incidents)
+            if not raw_msg:
                 return None
-            return {
-                "id": row.id,
-                "playbook_name": row.playbook_name,
-                "root_cause": row.root_cause,
-                "occurrence_count": row.occurrence_count,
-                "status": row.status,
-                "auto_healed": row.auto_healed,
-            }
+            candidates = (
+                db.query(IncidentMemory)
+                .filter(
+                    IncidentMemory.auto_healed.is_(True),
+                    IncidentMemory.playbook_name != "escalate_unknown",
+                )
+                .order_by(IncidentMemory.occurrence_count.desc(), IncidentMemory.id.desc())
+                .limit(60)
+                .all()
+            )
+            best_row = None
+            best_score = 0.0
+            for cand in candidates:
+                score = self._text_similarity(raw_msg, cand.symptoms or "")
+                if component and cand.component == component:
+                    score = min(1.0, score + 0.05)
+                if score > best_score:
+                    best_score = score
+                    best_row = cand
+            if best_row is not None and best_score >= 0.80:
+                return {
+                    "id": best_row.id,
+                    "playbook_name": best_row.playbook_name,
+                    "root_cause": best_row.root_cause,
+                    "occurrence_count": best_row.occurrence_count,
+                    "status": best_row.status,
+                    "auto_healed": best_row.auto_healed,
+                    "match_type": "semantic",
+                    "similarity": round(best_score, 2),
+                }
+            return None
         except Exception:
             return None
         finally:
@@ -222,15 +275,22 @@ class HermesOpsAgent:
         t0 = time.monotonic()
         detected_at = local_now()
         try:
-            # Step 2 & 3: Isolate + Second Brain Memory Lookup
-            past = await asyncio.to_thread(self._lookup_memory_sync, signature)
+            # Step 2 & 3: Isolate + Second Brain Memory Lookup (Exact + Semantic >= 80%)
+            past = await asyncio.to_thread(self._lookup_memory_sync, signature, raw_msg, component)
             if past and past["auto_healed"] and past["playbook_name"] != "escalate_unknown":
                 playbook_name = past["playbook_name"]
                 root_cause = past["root_cause"]
-                memory_note = (
-                    f"Matched learned incident #{past['id']} ({past['occurrence_count']}× seen) -> "
-                    f"fast playbook `{playbook_name}`"
-                )
+                if past.get("match_type") == "semantic":
+                    pct = int(round(float(past.get("similarity", 0.8)) * 100))
+                    memory_note = (
+                        f"Semantic Memory hit #{past['id']} ({pct}% similar · {past['occurrence_count']}× seen) -> "
+                        f"fast playbook `{playbook_name}`"
+                    )
+                else:
+                    memory_note = (
+                        f"Matched learned incident #{past['id']} ({past['occurrence_count']}× seen) -> "
+                        f"fast playbook `{playbook_name}`"
+                    )
             else:
                 playbook_name, root_cause = classify_playbook(component, raw_msg)
                 memory_note = (
@@ -282,7 +342,10 @@ class HermesOpsAgent:
                 )
                 return {"status": "escalated", "id": inc_id, "signature": signature, "occurrences": occ, "playbook": playbook_name}
 
-            # Step 4: Notify Detect Error topic + Run Safe Auto-Healing Playbook
+            # Step 4: Notify Detect Error topic + Run Multi-Step Sub-Task Plan
+            from app.ops.playbooks import plan_subtasks
+
+            plan_steps = " → ".join(plan_subtasks(playbook_name))
             self.current_state = "healing"
             detected_text = format_detected_message(
                 component=component,
@@ -290,7 +353,7 @@ class HermesOpsAgent:
                 symptoms=symptoms,
                 investigation=investigation,
                 cause=root_cause,
-                next_action=f"Executing safe playbook `{playbook_name}` + 3× verification.",
+                next_action=f"Executing plan `{playbook_name}`: {plan_steps}",
                 memory_note=memory_note,
                 severity=severity,
             )

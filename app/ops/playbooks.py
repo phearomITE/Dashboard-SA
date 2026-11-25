@@ -52,6 +52,11 @@ def classify_playbook(component: str, error_text: str) -> tuple[str, str]:
             "server_resource_relief",
             "ធនធាន Server (RAM/CPU/Disk) ឡើងខ្ពស់ជិតពេញ (Render server resource pressure).",
         )
+    if component == "health" or any(k in msg for k in ("health degraded", "healthz failed", "full system recovery")):
+        return (
+            "full_system_recovery",
+            "ប្រព័ន្ធ /healthz យឺត ឬមានបញ្ហាច្រើនផ្នែកព្រមគ្នា (Multi-component health degradation).",
+        )
     if component == "geo" or any(k in msg for k in ("blank province", "blank district", "blank commune", "zero distance", "leg_km")):
         return (
             "geo_and_distance_repair",
@@ -480,9 +485,9 @@ def playbook_db_storage_cleanup(
     session_factory: Callable = SessionLocal,
     retention_days: int | None = None,
 ) -> PlaybookResult:
-    """Safely purge old transient log rows (>30 days) without ever touching core sales/check-in tables."""
+    """Safely purge old transient log rows without ever touching core sales/check-in tables."""
     cfg = get_settings()
-    days = max(7, int(retention_days or min(30, cfg.DB_LOG_RETENTION_DAYS or 30)))
+    days = max(1, int(retention_days if retention_days is not None else min(30, cfg.DB_LOG_RETENTION_DAYS or 30)))
     cutoff = datetime.utcnow() - timedelta(days=days)
     before = get_database_storage_report(session_factory)
     purged_alerts = 0
@@ -647,34 +652,80 @@ def get_server_resource_report() -> dict:
     }
 
 
+def _release_linux_heap_memory() -> bool:
+    """Call glibc malloc_trim(0) on Linux containers (Render 512MB) to return freed heap pages to the OS."""
+    import ctypes
+
+    if os.name != "posix":
+        return False
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        libc.malloc_trim(0)
+        return True
+    except Exception:
+        return False
+
+
+def plan_subtasks(playbook_name: str) -> list[str]:
+    """Priority 3: Multi-Step Sub-Task Planner (Plan -> Execute Step 1..N -> Verify)."""
+    plans: dict[str, list[str]] = {
+        "db_pool_recovery": ["1. Dispose stuck DB pool", "2. Terminate stale idle-in-tx (>120s)", "3. Verify 3/3 SELECT 1"],
+        "db_unique_conflict_recovery": ["1. Reset rolled-back DB pool state", "2. Verify 3/3 SELECT 1"],
+        "db_storage_cleanup": ["1. Purge transient logs", "2. Run VACUUM (ANALYZE)", "3. Verify 3/3 DB health"],
+        "server_resource_relief": ["1. Clear API caches", "2. Python gc.collect() + Linux malloc_trim(0)", "3. Dispose idle DB pool", "4. Verify 3/3 DB & RAM"],
+        "geo_and_distance_repair": ["1. Backfill blank Province/District/Commune", "2. Fix leg_km <= 0 to 0.01 km", "3. Verify 3/3 invariants"],
+        "full_system_recovery": ["1. Reset DB pool", "2. Clear API caches", "3. Release RAM (gc + malloc_trim)", "4. Verify 3/3 health checks"],
+        "api_cache_reset": ["1. Clear in-memory caches", "2. Verify 3/3 DB readiness"],
+        "osrm_route_fallback": ["1. Clear stale OSRM route cache", "2. Verify 3/3 OSRM HTTP 200"],
+        "render_hosting_redeploy": ["1. Check active Render deploys", "2. Trigger Render Deploy Hook"],
+    }
+    return plans.get(playbook_name, ["1. Escalate to SA_Controll -> Detect Error"])
+
+
 def playbook_server_resource_relief(
     session_factory: Callable = SessionLocal,
     target_engine=engine,
     cache_clear_fn: Callable | None = None,
 ) -> PlaybookResult:
-    """Relieve RAM/CPU pressure via GC, cache clear, and idle pool disposal, then verify 3x."""
+    """Multi-step RAM/CPU relief: cache clear -> gc.collect() + glibc malloc_trim(0) -> pool dispose -> 3x verify."""
     import gc
 
     before = get_server_resource_report()
+    step_trace: list[str] = []
+
+    # Step 1: Clear in-memory caches
     if cache_clear_fn is not None:
         try:
             cache_clear_fn()
+            step_trace.append("✓1:cache_clear")
         except Exception:
-            pass
+            step_trace.append("⚠1:cache_clear")
+    else:
+        step_trace.append("✓1:cache_ok")
+
+    # Step 2: Python GC + Linux glibc malloc_trim(0)
+    collected = gc.collect()
+    trimmed = _release_linux_heap_memory()
+    step_trace.append(f"✓2:gc({collected})+malloc_trim({'ok' if trimmed else 'n/a'})")
+
+    # Step 3: Dispose idle DB pool
     try:
         target_engine.dispose()
+        step_trace.append("✓3:pool_reset")
     except Exception:
-        pass
-    collected = gc.collect()
+        step_trace.append("⚠3:pool_reset")
+
+    # Step 4: Verify 3/3 DB + RAM
     after = get_server_resource_report()
     checks, ok = _verify_db_three_times(session_factory)
+    step_trace.append(f"{'✓' if ok else '✗'}4:verify({checks}/3)")
     return PlaybookResult(
         playbook_name="server_resource_relief",
         root_cause=(
             f"ធនធាន Server ឡើងខ្ពស់ (RAM {before['ram_pct']}% · CPU {before['cpu_pct']}% · Disk {before['disk_pct']}%)."
         ),
         resolution_steps=(
-            f"បានសម្អាត Memory cache, Python GC ({collected} objects), និង Reset DB pool ដោយស្វ័យប្រវត្តិ។ "
+            f"Plan [{' -> '.join(step_trace)}]. "
             f"RAM: {before['ram_used_mb']} MB -> {after['ram_used_mb']} MB / {after['ram_total_mb']} MB ({after['ram_pct']}%)."
         ),
         verified_checks=checks,
@@ -682,6 +733,45 @@ def playbook_server_resource_relief(
         verification_note=(
             f"{checks}/3 checks passed · CPU {after['cpu_pct']}% · RAM {after['ram_pct']}% · Disk {after['disk_pct']}%."
         ),
+    )
+
+
+def playbook_full_system_recovery(
+    session_factory: Callable = SessionLocal,
+    target_engine=engine,
+    cache_clear_fn: Callable | None = None,
+) -> PlaybookResult:
+    """Priority 3 Multi-Step Planner workflow: DB pool reset -> cache clear -> RAM relief -> 3/3 verify."""
+    trace_steps: list[str] = []
+
+    r1 = playbook_db_pool_recovery(session_factory=session_factory, target_engine=target_engine)
+    trace_steps.append(f"{'✓' if r1.healed else '✗'}Step1(db_pool_recovery)")
+    if not r1.healed:
+        return PlaybookResult(
+            playbook_name="full_system_recovery",
+            root_cause="Multi-component health degradation; Step 1 (db_pool_recovery) failed.",
+            resolution_steps=f"Stopped early at Step 1: {' -> '.join(trace_steps)} ({r1.verification_note})",
+            verified_checks=r1.verified_checks,
+            healed=False,
+            verification_note=r1.verification_note,
+        )
+
+    r2 = playbook_server_resource_relief(
+        session_factory=session_factory,
+        target_engine=target_engine,
+        cache_clear_fn=cache_clear_fn,
+    )
+    trace_steps.append(f"{'✓' if r2.healed else '✗'}Step2(cache+gc+malloc_trim)")
+
+    checks, ok = _verify_db_three_times(session_factory)
+    trace_steps.append(f"{'✓' if ok else '✗'}Step3(verify {checks}/3)")
+    return PlaybookResult(
+        playbook_name="full_system_recovery",
+        root_cause="ប្រព័ន្ធ /healthz យឺត ឬមានបញ្ហាច្រើនផ្នែក (Multi-component health degradation).",
+        resolution_steps=f"Multi-Step Plan executed: {' -> '.join(trace_steps)}. {r2.resolution_steps}",
+        verified_checks=checks,
+        healed=ok and r2.healed,
+        verification_note=f"{checks}/3 consecutive full-system health checks passed.",
     )
 
 
@@ -701,6 +791,12 @@ def run_sync_playbook(
         return playbook_db_storage_cleanup(session_factory=session_factory)
     if playbook_name == "server_resource_relief":
         return playbook_server_resource_relief(
+            session_factory=session_factory,
+            target_engine=target_engine,
+            cache_clear_fn=cache_clear_fn,
+        )
+    if playbook_name == "full_system_recovery":
+        return playbook_full_system_recovery(
             session_factory=session_factory,
             target_engine=target_engine,
             cache_clear_fn=cache_clear_fn,

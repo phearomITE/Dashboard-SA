@@ -2979,7 +2979,7 @@ async def db_size(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def db_purge(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Safely purge old transient log rows (>30 days) and reclaim space without touching core sales/check-in data."""
+    """Safely purge old transient log rows (/db_purge [days], default 30) and reclaim space without touching core data."""
     if not claim_command(update, context, "db_purge"):
         return
     user = update.effective_user
@@ -2993,9 +2993,18 @@ async def db_purge(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         return
 
+    days_arg: int | None = None
+    raw_arg = (context.args[0].strip() if context.args else "")
+    if not raw_arg and update.effective_message and update.effective_message.text:
+        parts = update.effective_message.text.strip().split()
+        if len(parts) > 1:
+            raw_arg = parts[1].strip()
+    if raw_arg.isdigit():
+        days_arg = max(1, min(365, int(raw_arg)))
+
     from app.ops.playbooks import playbook_db_storage_cleanup
 
-    res = await asyncio.to_thread(playbook_db_storage_cleanup)
+    res = await asyncio.to_thread(playbook_db_storage_cleanup, retention_days=days_arg)
     icon = "🟢" if res.healed else "🟡"
     await safe_reply(
         update,
@@ -3004,6 +3013,47 @@ async def db_purge(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"<b>សកម្មភាព (Resolution):</b> {escape(res.resolution_steps)}\n"
         f"<b>ការផ្ទៀងផ្ទាត់ (Verification):</b> {escape(res.verification_note)}\n\n"
         "🛡️ <i>ទិន្នន័យស្នូលទាំងអស់ (GPS Check-ins, Daily Sales Report, Roster, Groups, Controllers, Holidays, AL) ត្រូវបានរក្សាទុក 100% ។</i>",
+        parse_mode="HTML",
+    )
+
+
+async def clean_all(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """1-command cleanup for BOTH Neon DB logs (VACUUM ANALYZE) and Render Server RAM (gc + malloc_trim)."""
+    if not claim_command(update, context, "clean_all"):
+        return
+    user = update.effective_user
+    user_id = getattr(user, "id", None)
+    controller_ids = {c.user_id for lst in CONTROLLERS_BY_REGION.values() for c in lst if c.user_id}
+    if user_id not in GLOBAL_MANAGEMENT_USER_IDS and user_id not in controller_ids:
+        await safe_reply(
+            update,
+            context,
+            "⛔ មានតែ Admin ឬ Regional Controller ប៉ុណ្ណោះដែលអាចប្រើ /clean_all បាន។",
+        )
+        return
+
+    days_arg: int | None = None
+    raw_arg = (context.args[0].strip() if context.args else "")
+    if not raw_arg and update.effective_message and update.effective_message.text:
+        parts = update.effective_message.text.strip().split()
+        if len(parts) > 1:
+            raw_arg = parts[1].strip()
+    if raw_arg.isdigit():
+        days_arg = max(1, min(365, int(raw_arg)))
+
+    from app.ops.playbooks import playbook_db_storage_cleanup, playbook_server_resource_relief
+
+    db_res = await asyncio.to_thread(playbook_db_storage_cleanup, retention_days=days_arg)
+    ram_res = await asyncio.to_thread(playbook_server_resource_relief)
+    icon = "🟢" if (db_res.healed and ram_res.healed) else "🟡"
+    await safe_reply(
+        update,
+        context,
+        f"{icon} <b>សម្អាតទាំង Database &amp; Server RAM រួចរាល់ (/clean_all Complete)</b>\n\n"
+        f"<b>1. Database (Neon):</b> {escape(db_res.resolution_steps)}\n\n"
+        f"<b>2. Server RAM (Render):</b> {escape(ram_res.resolution_steps)}\n\n"
+        f"<b>ការផ្ទៀងផ្ទាត់ (Verification):</b> {escape(ram_res.verification_note)}\n"
+        "🛡️ <i>ទិន្នន័យស្នូលទាំងអស់ (GPS Check-ins, Daily Sales Report, Roster, Groups, Holidays, AL) ត្រូវបានរក្សាទុក 100% ។</i>",
         parse_mode="HTML",
     )
 

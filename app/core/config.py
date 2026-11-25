@@ -123,8 +123,8 @@ class Settings(BaseSettings):
     DB_QUOTA_URGENT_PCT: float = 90.0
     DB_LOG_RETENTION_DAYS: int = 30
     RESOURCE_CPU_WARN_PCT: float = 85.0
-    RESOURCE_RAM_WARN_PCT: float = 85.0
-    RESOURCE_DISK_WARN_PCT: float = 90.0
+    RESOURCE_RAM_WARN_PCT: float = 80.0
+    RESOURCE_DISK_WARN_PCT: float = 98.0
     SECURITY_BRUTE_FORCE_LIMIT: int = 20
     SECURITY_BLOCK_MINUTES: int = 30
     RENDER_API_KEY: str = ""

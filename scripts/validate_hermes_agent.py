@@ -151,20 +151,35 @@ async def run_tests() -> None:
     from app.ops.playbooks import (
         get_database_storage_report,
         get_server_resource_report,
+        plan_subtasks,
         playbook_db_storage_cleanup,
+        playbook_full_system_recovery,
         playbook_server_resource_relief,
     )
     from app.ops.security_guard import HermesSecurityGuard
 
     storage_rep = get_database_storage_report(Session)
     assert storage_rep["quota_mb"] >= 100 and "tables" in storage_rep, storage_rep
-    clean_res = playbook_db_storage_cleanup(Session, retention_days=30)
+    clean_res = playbook_db_storage_cleanup(Session, retention_days=1)
     assert clean_res.healed is True and clean_res.verified_checks == 3, clean_res
 
     srv_rep = get_server_resource_report()
     assert "cpu_pct" in srv_rep and "ram_pct" in srv_rep and "disk_pct" in srv_rep and "net_recv_mb" in srv_rep, srv_rep
     relief_res = playbook_server_resource_relief(Session, target_engine=eng)
     assert relief_res.healed is True and relief_res.verified_checks == 3, relief_res
+
+    # 11. Priority 2 (Semantic Memory >= 80% match) & Priority 3 (Multi-Step Sub-Task Planner)
+    plan = plan_subtasks("full_system_recovery")
+    assert len(plan) >= 4, plan
+    full_res = playbook_full_system_recovery(Session, target_engine=eng)
+    assert full_res.healed is True and full_res.verified_checks == 3, full_res
+
+    similar_err = RuntimeError(
+        'IntegrityError: (psycopg2.errors.UniqueViolation) duplicate key value violates unique constraint '
+        '"ix_telegram_groups_group_id" DETAIL: Key (group_id)=(-10099887766) already exists on concurrent insert.'
+    )
+    res_sem = await agent.handle_error("telegram_bot", similar_err, context_info="update_id=99999", bot=bot)
+    assert res_sem["status"] == "resolved" and res_sem["matched_memory"] is True, res_sem
 
     guard = HermesSecurityGuard()
     newly, _ = guard.inspect_request("198.51.100.25", "/.env", "")
