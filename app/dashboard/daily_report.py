@@ -361,9 +361,7 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
     regions_total["active"] = len(all_active)
     regions_total["district"] = len(all_districts)
     regions_total["commune"] = len(all_communes)
-    regions_total["avg_outlets_visit"] = (
-        round(regions_total["outlets_visit"] / regions_total["active"]) if regions_total["active"] > 0 else 0
-    )
+    regions_total["avg_outlets_visit"] = sum(int(round(r["avg_outlets_visit"])) for r in regions_out)
 
     # Finalize dealer rows & totals
     dealer_keys.sort(key=lambda k: (REPORT_DAILY_REGIONS.index(k[0]) if k[0] in REPORT_DAILY_REGIONS else 99, k[1]))
@@ -388,9 +386,7 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
     dealers_total["active"] = len(all_active)
     dealers_total["district"] = len(all_districts)
     dealers_total["commune"] = len(all_communes)
-    dealers_total["avg_outlets_visit"] = (
-        round(dealers_total["outlets_visit"] / dealers_total["active"]) if dealers_total["active"] > 0 else 0
-    )
+    dealers_total["avg_outlets_visit"] = sum(int(round(r["avg_outlets_visit"])) for r in dealers_out)
 
     return {
         "now": now.isoformat(),

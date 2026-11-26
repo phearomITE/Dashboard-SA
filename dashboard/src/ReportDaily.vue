@@ -79,11 +79,11 @@ function summarize(rows, label) {
     out.district += r.district || 0
     out.commune += r.commune || 0
     out.outlets_visit += r.outlets_visit || 0
+    out.avg_outlets_visit += Math.round(r.avg_outlets_visit || 0)
     for (const k of skus.value) {
       out.skus[k] += r.skus?.[k] || 0
     }
   }
-  out.avg_outlets_visit = out.active > 0 ? Math.round(out.outlets_visit / out.active) : 0
   return out
 }
 
