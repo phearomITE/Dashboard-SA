@@ -53,3 +53,20 @@ jobs:
 
       - name: Build production bundle
         run: pnpm build
+
+  auto-deploy:
+    name: Auto-Deploy to Render
+    needs: [backend-and-hermes, frontend-build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render Deploy Hook
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK" ]; then
+            echo "RENDER_DEPLOY_HOOK secret not set in GitHub Actions; skipping hook trigger."
+            exit 0
+          fi
+          curl -fsSL -X POST "$RENDER_DEPLOY_HOOK"
+          echo "Triggered Render auto-deploy successfully."
