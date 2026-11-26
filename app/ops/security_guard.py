@@ -84,10 +84,17 @@ class HermesSecurityGuard:
         return False, ""
 
     def record_auth_or_404_failure(self, ip: str, path: str, status_code: int) -> tuple[bool, str]:
-        """Track brute-force 401/403/404 bursts and auto-block if threshold exceeded in 60s."""
+        """Track brute-force 401/403 bursts (never normal avatar/photo 404s) and auto-block if threshold exceeded."""
         if not ip or ip in EXEMPT_IPS or path in EXEMPT_PATHS:
             return False, ""
-        if status_code not in (401, 403, 404):
+        # Never count legitimate dashboard avatar/photo/asset 404 misses as an attack
+        if status_code == 404 and (
+            path.startswith("/api/photos/")
+            or path.startswith("/api/avatars/")
+            or path.startswith("/assets/")
+        ):
+            return False, ""
+        if status_code not in (401, 403):
             return False, ""
         cfg = get_settings()
         limit = max(8, int(cfg.SECURITY_BRUTE_FORCE_LIMIT or 20))
