@@ -88,6 +88,22 @@ const isOnLeave=r=>Boolean(r.leave_end&&r.leave_end.slice(0,10)>=fromDate.value&
 const checkInSaCount=computed(()=>selected.value?(events.value.length?1:0):employees.value.length)
 const alCount=computed(()=>rosterPool.value.filter(isOnLeave).length)
 const missSaCount=computed(()=>Math.max(0,rosterPool.value.length-checkInSaCount.value-alCount.value))
+const groupPool=computed(()=>{
+  const groups=(s.data?.groups||[]).filter(g=>{
+    if(filters.region&&g.region!==filters.region)return false
+    if(filters.dealer){
+      const name=String(g.name||'').toUpperCase()
+      if(!name.includes(String(filters.dealer).toUpperCase()))return false
+    }
+    return true
+  })
+  return groups
+})
+const totalGroupCount=computed(()=>groupPool.value.length)
+const activeGroupCount=computed(()=>{
+  const activeNames=new Set(events.value.map(p=>String(p.group||'').trim()).filter(Boolean))
+  return activeNames.size
+})
 const employee=computed(()=>employees.value.find(e=>e.id===selected.value))
 const events=computed(()=>employee.value?filtered.value.filter(p=>p.employee_id===selected.value):filtered.value)
 const detailOutletByEventId=computed(()=>{
@@ -275,6 +291,7 @@ function template(){
       </div>
     </div>
     <div class="map-coverage" aria-label="Filtered geographic coverage">
+      <div class="cov-card"><strong>{{num(totalGroupCount)}} <small>/ {{num(activeGroupCount)}}</small></strong><span>Total Group / Active</span></div>
       <button type="button" class="cov-card cov-clickable" @click="detailSearch='';checkInDetailOpen=true"><strong>{{num(checkInSaCount)}} <small>/ {{num(rosterPool.length)}}</small></strong><span>SA Check In</span></button>
       <button type="button" class="cov-card cov-clickable" @click="detailSearch='';checkInDetailOpen=true"><strong>{{num(events.length)}}</strong><span>Total Check In · Detail ↗</span></button>
       <div class="cov-card"><strong>{{num(alCount)}} <small>/ {{num(rosterPool.length)}}</small></strong><span>AL</span></div>
