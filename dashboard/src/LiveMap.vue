@@ -76,7 +76,7 @@ const employees=computed(()=>{
     const previous=found.get(p.employee_id)
     found.set(p.employee_id,{id:p.employee_id,name:p.name,last:p,count:(previous?.count||0)+1})
   }
-  return [...found.values()].sort((a,b)=>b.last.at.localeCompare(a.last.at)||a.name.localeCompare(b.name))
+  return [...found.values()].sort((a,b)=>(b.count-a.count)||b.last.at.localeCompare(a.last.at)||a.name.localeCompare(b.name))
 })
 const rosterPool=computed(()=>{
   const term=search.value.trim().toLocaleLowerCase()
@@ -295,7 +295,7 @@ function template(){
       <div class="route-panel">
         <template v-if="employee"><div class="route-head"><button class="map-back" @click="selectEmployee('')"><ArrowLeft :size="14"/>All employees</button><h2>{{employee.name}}</h2>
           <p v-if="employee.last.reported_employee_id">Reported employee ID {{employee.last.reported_employee_id}}</p><p>Telegram ID {{selected}} · {{member?.position||'Position unavailable'}}</p></div>
-          <div class="route-scroll"><div class="route-summary"><strong>Employee route · {{events.length}} Check In</strong>
+          <div class="route-scroll"><div class="route-summary"><strong>Employee route · <span :style="{color: events.length < 18 ? '#dc2626' : '#008445'}">{{events.length}} Check In</span></strong>
             <p>{{dayUsers}} employees in range · {{new Set(events.filter(p=>p.district).map(p=>p.province+'|'+p.district)).size}} districts · {{new Set(events.filter(p=>p.commune).map(p=>[p.province,p.district,p.commune].join('|'))).size}} communes</p>
             <p>Road distance · {{routeKm}}</p><p>First {{clock(events[0].at)}} · Latest {{clock(events.at(-1).at)}}</p><p>Status · Checked in</p>
             <strong>Written reasons</strong><p v-for="reason in reasons[selected]||[]" :key="reason">{{reason}}</p><p v-if="!reasons[selected]?.length">No written explanation linked for this date.</p></div>
@@ -309,9 +309,9 @@ function template(){
           </div></div><div class="route-foot"><Route :size="15"/>Road distances between pins</div>
         </template>
         <template v-else><div class="route-head"><div class="map-heading"><Users :size="18"/><h2>Employees</h2><span class="count-pill">{{employees.length}}</span></div>
-          <p>{{filtered.length}} check-ins · latest activity first</p></div>
+          <p>{{filtered.length}} check-ins · highest check-ins first</p></div>
           <div v-if="employees.length" class="route-scroll"><button v-for="e in employees" :key="e.id" class="map-employee" @click="selectEmployee(e.id)">
-            <ProfileAvatar class="map-avatar" :telegram-id="e.id" :name="e.name"/><span class="employee-label"><strong>{{e.name}}</strong><small>{{e.last.region}} · {{e.last.dealer||'Unassigned'}} · {{e.count}} Check In</small></span>
+            <ProfileAvatar class="map-avatar" :telegram-id="e.id" :name="e.name"/><span class="employee-label"><strong>{{e.name}}</strong><small>{{e.last.region}} · {{e.last.dealer||'Unassigned'}} · <strong :style="{color: e.count < 18 ? '#dc2626' : '#008445', fontWeight: 700}">{{e.count}} Check In</strong></small></span>
             <span class="map-employee-end"><time>{{e.last.at.slice(11,16)}}</time><ChevronRight :size="13"/></span></button></div>
           <div v-else class="map-empty"><LocateFixed :size="26"/><strong>{{firstLoad&&loading?'Loading check-ins…':error?'Check-ins unavailable':'No matching check-ins'}}</strong><button v-if="hasFilters" class="map-back" @click="clear">Clear filters</button></div>
         </template>
