@@ -136,6 +136,7 @@ def _position_bucket(raw: str | None) -> str:
 def _empty_bucket(region: str, dealer: str | None = None) -> dict:
     row = {
         "region": region,
+        "total_all_sa": 0,
         "sa": 0,
         "sa_ws": 0,
         "commando": 0,
@@ -339,6 +340,7 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
     all_al: set[int] = set()
     for reg in REPORT_DAILY_REGIONS:
         row = region_buckets[reg]
+        row["total_all_sa"] = row["sa"] + row["sa_ws"] + row["commando"] + row["sa_leader"]
         row["al"] = len(al_tids_region[reg])
         row["active"] = len(active_tids_region[reg])
         row["district"] = len(districts_region[reg])
@@ -353,7 +355,7 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
 
     regions_total = _empty_bucket("Grand Total")
     for row in regions_out:
-        for field in ("sa", "sa_ws", "commando", "sa_leader", "outlets_visit"):
+        for field in ("total_all_sa", "sa", "sa_ws", "commando", "sa_leader", "outlets_visit"):
             regions_total[field] += row[field]
         for sku in REPORT_DAILY_SKUS:
             regions_total["skus"][sku] += row["skus"][sku]
@@ -368,6 +370,7 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
     dealers_out = []
     for dkey in dealer_keys:
         row = dealer_buckets[dkey]
+        row["total_all_sa"] = row["sa"] + row["sa_ws"] + row["commando"] + row["sa_leader"]
         row["al"] = len(al_tids_dealer[dkey])
         row["active"] = len(active_tids_dealer[dkey])
         row["district"] = len(districts_dealer[dkey])
@@ -378,7 +381,7 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
 
     dealers_total = _empty_bucket("Grand Total", "")
     for row in dealers_out:
-        for field in ("sa", "sa_ws", "commando", "sa_leader", "outlets_visit"):
+        for field in ("total_all_sa", "sa", "sa_ws", "commando", "sa_leader", "outlets_visit"):
             dealers_total[field] += row[field]
         for sku in REPORT_DAILY_SKUS:
             dealers_total["skus"][sku] += row["skus"][sku]
@@ -432,9 +435,9 @@ def build_daily_report_workbook(data: dict) -> bytes:
     def populate_sheet(ws, title: str, rows: list[dict], total_row: dict, include_dealer: bool) -> None:
         ws.views.sheetView[0].showGridLines = True
         lead_cols = 2 if include_dealer else 1
-        total_cols = lead_cols + 10 + len(skus)
+        total_cols = lead_cols + 11 + len(skus)
         c_team = lead_cols + 1
-        c_loc = c_team + 6
+        c_loc = c_team + 7
         c_visits = c_loc + 2
         c_avg = c_visits + 1
         c_sku = c_avg + 1
@@ -456,9 +459,9 @@ def build_daily_report_workbook(data: dict) -> bytes:
             ws.merge_cells(start_row=h1, start_column=2, end_row=h3, end_column=2)
 
         ws.cell(h1, c_team, "Sales Team")
-        ws.merge_cells(start_row=h1, start_column=c_team, end_row=h1, end_column=c_team + 5)
+        ws.merge_cells(start_row=h1, start_column=c_team, end_row=h1, end_column=c_team + 6)
         ws.cell(h2, c_team, "Team Status")
-        ws.merge_cells(start_row=h2, start_column=c_team, end_row=h2, end_column=c_team + 5)
+        ws.merge_cells(start_row=h2, start_column=c_team, end_row=h2, end_column=c_team + 6)
 
         ws.cell(h1, c_loc, "Location")
         ws.merge_cells(start_row=h1, start_column=c_loc, end_row=h1, end_column=c_loc + 1)
@@ -475,7 +478,7 @@ def build_daily_report_workbook(data: dict) -> bytes:
         ws.cell(h2, c_sku, "SKU Availability (1 per Outlet)")
         ws.merge_cells(start_row=h2, start_column=c_sku, end_row=h2, end_column=total_cols)
 
-        sub_headers = ["SA", "SA WS", "Commando", "SA Leader", "AL", "Active", "District", "Commune"]
+        sub_headers = ["Total All SA", "SA", "SA WS", "Commando", "SA Leader", "AL", "Active", "District", "Commune"]
         for offset, label in enumerate(sub_headers, start=c_team):
             ws.cell(h3, offset, label)
         for offset, sku in enumerate(skus, start=c_sku):
@@ -505,7 +508,7 @@ def build_daily_report_workbook(data: dict) -> bytes:
             lead_vals = [item["region"], item.get("dealer", "")] if include_dealer else [item["region"]]
             vals = [
                 *lead_vals,
-                item["sa"], item["sa_ws"], item["commando"], item["sa_leader"], item["al"], item["active"],
+                item["total_all_sa"], item["sa"], item["sa_ws"], item["commando"], item["sa_leader"], item["al"], item["active"],
                 item["district"], item["commune"], item["outlets_visit"], int(round(item["avg_outlets_visit"])),
                 *[item["skus"].get(sku, 0) for sku in skus],
             ]
@@ -528,7 +531,7 @@ def build_daily_report_workbook(data: dict) -> bytes:
             # Use shared group scales so identical values (e.g. 1 vs 1 across SKU columns)
             # always render with the exact same bar width, and all-zero groups stay clean white.
             groups = [
-                (c_team, c_team + 5),       # Sales Team (SA..Active)
+                (c_team, c_team + 6),       # Sales Team (Total All SA..Active)
                 (c_loc, c_loc + 1),         # Location (District, Commune)
                 (c_visits, c_visits),       # # Outlets Visit
                 (c_avg, c_avg),             # Average # of Outlets Visit
@@ -555,7 +558,7 @@ def build_daily_report_workbook(data: dict) -> bytes:
         tot_lead = ["Grand Total", ""] if include_dealer else ["Grand Total"]
         tot_vals = [
             *tot_lead,
-            total_row["sa"], total_row["sa_ws"], total_row["commando"], total_row["sa_leader"],
+            total_row["total_all_sa"], total_row["sa"], total_row["sa_ws"], total_row["commando"], total_row["sa_leader"],
             total_row["al"], total_row["active"], total_row["district"], total_row["commune"],
             total_row["outlets_visit"], int(round(total_row["avg_outlets_visit"])),
             *[total_row["skus"].get(sku, 0) for sku in skus],

@@ -57,6 +57,7 @@ function summarize(rows, label) {
   const out = {
     region: label,
     dealer: '',
+    total_all_sa: 0,
     sa: 0,
     sa_ws: 0,
     commando: 0,
@@ -70,6 +71,7 @@ function summarize(rows, label) {
     skus: Object.fromEntries(skus.value.map(k => [k, 0])),
   }
   for (const r of rows) {
+    out.total_all_sa += r.total_all_sa ?? ((r.sa || 0) + (r.sa_ws || 0) + (r.commando || 0) + (r.sa_leader || 0))
     out.sa += r.sa || 0
     out.sa_ws += r.sa_ws || 0
     out.commando += r.commando || 0
@@ -110,11 +112,11 @@ const totalSkuExecutions = computed(() =>
   skus.value.reduce((sum, k) => sum + (kpiSource.value.skus?.[k] || 0), 0),
 )
 
-const metricFields = ['sa', 'sa_ws', 'commando', 'sa_leader', 'al', 'active', 'district', 'commune', 'outlets_visit', 'avg_outlets_visit']
+const metricFields = ['total_all_sa', 'sa', 'sa_ws', 'commando', 'sa_leader', 'al', 'active', 'district', 'commune', 'outlets_visit', 'avg_outlets_visit']
 
 function computeMaxes(rows) {
   const maxes = {}
-  const teamFields = ['sa', 'sa_ws', 'commando', 'sa_leader', 'al', 'active']
+  const teamFields = ['total_all_sa', 'sa', 'sa_ws', 'commando', 'sa_leader', 'al', 'active']
   const locFields = ['district', 'commune']
   const teamMax = Math.max(1, ...rows.flatMap(r => teamFields.map(f => Number(r[f] || 0))))
   const locMax = Math.max(1, ...rows.flatMap(r => locFields.map(f => Number(r[f] || 0))))
@@ -205,10 +207,11 @@ function exportExcel() {
 
 function exportCsv() {
   const dateText = fromDate.value === toDate.value ? fromDate.value : `${fromDate.value} to ${toDate.value}`
-  const header = ['REGION', 'DEALER', 'SA', 'SA WS', 'Commando', 'SA Leader', 'AL', 'Active', 'District', 'Commune', '# Outlets Visit Based on Report', 'Average # of Outlets Visit', ...skus.value]
+  const header = ['REGION', 'DEALER', 'Total All SA', 'SA', 'SA WS', 'Commando', 'SA Leader', 'AL', 'Active', 'District', 'Commune', '# Outlets Visit Based on Report', 'Average # of Outlets Visit', ...skus.value]
   const toRow = (r, withDealer) => [
     r.region,
     withDealer ? (r.dealer || '') : '',
+    r.total_all_sa ?? ((r.sa || 0) + (r.sa_ws || 0) + (r.commando || 0) + (r.sa_leader || 0)),
     r.sa, r.sa_ws, r.commando, r.sa_leader, r.al, r.active,
     r.district, r.commune, r.outlets_visit, r.avg_outlets_visit,
     ...skus.value.map(k => r.skus?.[k] || 0),
@@ -335,19 +338,20 @@ function exportCsv() {
           <thead>
             <tr class="rd-h1">
               <th rowspan="3" class="sticky-col-1">REGION</th>
-              <th colspan="6" class="rd-group-border">Sales Team</th>
+              <th colspan="7" class="rd-group-border">Sales Team</th>
               <th colspan="2" class="rd-group-border">Location</th>
               <th rowspan="3" class="rd-group-border"># Outlets Visit<br>Based on Report</th>
               <th rowspan="3">Average #<br>of Outlets Visit</th>
               <th :colspan="skus.length" class="rd-group-border">Execution Purchase outlet By SKU</th>
             </tr>
             <tr class="rd-h2">
-              <th colspan="6" class="rd-group-border">Team Status</th>
+              <th colspan="7" class="rd-group-border">Team Status</th>
               <th colspan="2" class="rd-group-border">Actual Visit Location</th>
               <th :colspan="skus.length" class="rd-group-border">SKU Breakdown</th>
             </tr>
             <tr class="rd-h3">
-              <th class="rd-group-border">SA</th>
+              <th class="rd-group-border">Total All SA</th>
+              <th>SA</th>
               <th>SA WS</th>
               <th>Commando</th>
               <th>SA Leader</th>
@@ -361,7 +365,7 @@ function exportCsv() {
           <tbody>
             <tr v-for="r in filteredRegions" :key="r.region">
               <td class="sticky-col-1">{{ r.region }}</td>
-              <td v-for="(f, fi) in ['sa','sa_ws','commando','sa_leader','al','active']" :key="f" class="rd-bar-cell" :class="{ 'rd-group-border': fi === 0 }">
+              <td v-for="(f, fi) in ['total_all_sa','sa','sa_ws','commando','sa_leader','al','active']" :key="f" class="rd-bar-cell" :class="{ 'rd-group-border': fi === 0 }">
                 <span v-if="r[f] > 0" class="rd-bar-fill" :style="{ width: barWidth(r[f], regionMaxes[f]) }"></span>
                 <span class="rd-bar-val" :class="{ zero: !r[f] }">{{ num(r[f]) }}</span>
               </td>
@@ -388,7 +392,8 @@ function exportCsv() {
             </tr>
             <tr class="rd-total-row">
               <td class="sticky-col-1">Grand Total</td>
-              <td class="rd-group-border">{{ num(regionTotalRow.sa) }}</td>
+              <td class="rd-group-border">{{ num(regionTotalRow.total_all_sa) }}</td>
+              <td>{{ num(regionTotalRow.sa) }}</td>
               <td>{{ num(regionTotalRow.sa_ws) }}</td>
               <td>{{ num(regionTotalRow.commando) }}</td>
               <td>{{ num(regionTotalRow.sa_leader) }}</td>
@@ -422,19 +427,20 @@ function exportCsv() {
             <tr class="rd-h1">
               <th rowspan="3" class="sticky-col-1">REGION</th>
               <th rowspan="3" class="sticky-col-2">DEALER</th>
-              <th colspan="6" class="rd-group-border">Sales Team</th>
+              <th colspan="7" class="rd-group-border">Sales Team</th>
               <th colspan="2" class="rd-group-border">Location</th>
               <th rowspan="3" class="rd-group-border"># Outlets Visit<br>Based on Report</th>
               <th rowspan="3">Average #<br>of Outlets Visit</th>
               <th :colspan="skus.length" class="rd-group-border">Execution Purchase outlet By SKU</th>
             </tr>
             <tr class="rd-h2">
-              <th colspan="6" class="rd-group-border">Team Status</th>
+              <th colspan="7" class="rd-group-border">Team Status</th>
               <th colspan="2" class="rd-group-border">Actual Visit Location</th>
               <th :colspan="skus.length" class="rd-group-border">SKU Breakdown</th>
             </tr>
             <tr class="rd-h3">
-              <th class="rd-group-border">SA</th>
+              <th class="rd-group-border">Total All SA</th>
+              <th>SA</th>
               <th>SA WS</th>
               <th>Commando</th>
               <th>SA Leader</th>
@@ -449,7 +455,7 @@ function exportCsv() {
             <tr v-for="r in filteredDealers" :key="`${r.region}-${r.dealer}`">
               <td class="sticky-col-1">{{ r.region }}</td>
               <td class="sticky-col-2">{{ r.dealer }}</td>
-              <td v-for="(f, fi) in ['sa','sa_ws','commando','sa_leader','al','active']" :key="f" class="rd-bar-cell" :class="{ 'rd-group-border': fi === 0 }">
+              <td v-for="(f, fi) in ['total_all_sa','sa','sa_ws','commando','sa_leader','al','active']" :key="f" class="rd-bar-cell" :class="{ 'rd-group-border': fi === 0 }">
                 <span v-if="r[f] > 0" class="rd-bar-fill" :style="{ width: barWidth(r[f], dealerMaxes[f]) }"></span>
                 <span class="rd-bar-val" :class="{ zero: !r[f] }">{{ num(r[f]) }}</span>
               </td>
@@ -477,7 +483,8 @@ function exportCsv() {
             <tr class="rd-total-row">
               <td class="sticky-col-1">Grand Total</td>
               <td class="sticky-col-2"></td>
-              <td class="rd-group-border">{{ num(dealerTotalRow.sa) }}</td>
+              <td class="rd-group-border">{{ num(dealerTotalRow.total_all_sa) }}</td>
+              <td>{{ num(dealerTotalRow.sa) }}</td>
               <td>{{ num(dealerTotalRow.sa_ws) }}</td>
               <td>{{ num(dealerTotalRow.commando) }}</td>
               <td>{{ num(dealerTotalRow.sa_leader) }}</td>
