@@ -86,6 +86,7 @@ function summarize(rows, label) {
       out.skus[k] += r.skus?.[k] || 0
     }
   }
+  out.al = Math.max(0, out.total_all_sa - out.active)
   return out
 }
 

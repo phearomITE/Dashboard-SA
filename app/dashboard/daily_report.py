@@ -341,8 +341,8 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
     for reg in REPORT_DAILY_REGIONS:
         row = region_buckets[reg]
         row["total_all_sa"] = row["sa"] + row["sa_ws"] + row["commando"] + row["sa_leader"]
-        row["al"] = len(al_tids_region[reg])
         row["active"] = len(active_tids_region[reg])
+        row["al"] = max(0, row["total_all_sa"] - row["active"])
         row["district"] = len(districts_region[reg])
         row["commune"] = len(communes_region[reg])
         row["outlets_visit"] = max(row["outlets_visit"], len(reported_outlets_region[reg]))
@@ -359,8 +359,8 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
             regions_total[field] += row[field]
         for sku in REPORT_DAILY_SKUS:
             regions_total["skus"][sku] += row["skus"][sku]
-    regions_total["al"] = len(all_al)
     regions_total["active"] = len(all_active)
+    regions_total["al"] = max(0, regions_total["total_all_sa"] - regions_total["active"])
     regions_total["district"] = len(all_districts)
     regions_total["commune"] = len(all_communes)
     regions_total["avg_outlets_visit"] = sum(int(round(r["avg_outlets_visit"])) for r in regions_out)
@@ -371,8 +371,8 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
     for dkey in dealer_keys:
         row = dealer_buckets[dkey]
         row["total_all_sa"] = row["sa"] + row["sa_ws"] + row["commando"] + row["sa_leader"]
-        row["al"] = len(al_tids_dealer[dkey])
         row["active"] = len(active_tids_dealer[dkey])
+        row["al"] = max(0, row["total_all_sa"] - row["active"])
         row["district"] = len(districts_dealer[dkey])
         row["commune"] = len(communes_dealer[dkey])
         row["outlets_visit"] = max(row["outlets_visit"], len(reported_outlets_dealer[dkey]))
@@ -385,8 +385,8 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
             dealers_total[field] += row[field]
         for sku in REPORT_DAILY_SKUS:
             dealers_total["skus"][sku] += row["skus"][sku]
-    dealers_total["al"] = len(all_al)
     dealers_total["active"] = len(all_active)
+    dealers_total["al"] = max(0, dealers_total["total_all_sa"] - dealers_total["active"])
     dealers_total["district"] = len(all_districts)
     dealers_total["commune"] = len(all_communes)
     dealers_total["avg_outlets_visit"] = sum(int(round(r["avg_outlets_visit"])) for r in dealers_out)
