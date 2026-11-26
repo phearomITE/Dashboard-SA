@@ -743,6 +743,18 @@ async def daily_reset_job() -> None:
     db = SessionLocal()
     try:
         count = reset_locations(db)
+        now = local_now()
+        # Auto-resume Missing Report follow-up on every working day (Mon-Fri, non-holiday)
+        is_holiday = bool(
+            settings.SKIP_CAMBODIA_HOLIDAYS
+            and db_holiday_name(db, now, extra_holidays_csv=settings.EXTRA_HOLIDAY_DATES)
+        )
+        if now.weekday() in settings.work_days_list and not is_holiday:
+            prefs = db.get(MonitoringPreferences, 1)
+            if prefs is not None and getattr(prefs, "missing_report_followup_enabled", True) is False:
+                prefs.missing_report_followup_enabled = True
+                db.commit()
+                logger.info("Auto-resumed Missing Report follow-up ON for working day %s.", now.date())
         logger.info("Daily reset completed for %s user-group rows.", count)
     finally:
         db.close()
