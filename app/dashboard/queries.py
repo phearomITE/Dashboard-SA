@@ -25,6 +25,26 @@ def snapshot(db, online, preview):
     by_id = {(u.group_id, u.telegram_user_id): u for u in users}
     by_tid_any = {int(u.telegram_user_id): u for u in users if u.telegram_user_id and int(u.telegram_user_id) > 0}
     by_name = {(u.group_id, normalize_name(u.official_name or u.name)): u for u in users}
+    today_start = datetime.combine(now.date(), time.min)
+    today_end = today_start + timedelta(days=1)
+    active_today_tids = {
+        int(tid)
+        for (tid,) in db.query(func.distinct(PinHistory.telegram_user_id)).filter(
+            PinHistory.group_id < 0,
+            func.coalesce(PinHistory.event_at, PinHistory.pinned_at) >= today_start,
+            func.coalesce(PinHistory.event_at, PinHistory.pinned_at) < today_end,
+        ).all()
+        if tid
+    }
+    active_today_tids.update(
+        int(tid)
+        for (tid,) in db.query(func.distinct(SalePhotoReport.telegram_user_id)).filter(
+            SalePhotoReport.group_id < 0,
+            SalePhotoReport.submitted_at >= today_start,
+            SalePhotoReport.submitted_at < today_end,
+        ).all()
+        if tid
+    )
     roster = []
     for row in db.query(SAList).filter(SAList.is_deleted == 0).order_by(SAList.name, SAList.id):
         group = registered.get(normalize_group(row.group_name))
@@ -33,22 +53,27 @@ def snapshot(db, online, preview):
                 else by_name.get((gid, normalize_name(row.name))))
         if user is None and row.telegram_user_id and int(row.telegram_user_id) > 0:
             user = by_tid_any.get(int(row.telegram_user_id))
+        tid_val = int((user.telegram_user_id if user else row.telegram_user_id) or 0)
+        checked_in_today = bool(tid_val > 0 and tid_val in active_today_tids)
         status = "Active"
         if not row.is_active:
             status = "Disabled"
         elif user and user.alert_paused_until and user.alert_paused_until >= now:
             status = "Leave scheduled" if user.alert_pause_start and user.alert_pause_start > now else "On leave"
+        elif now.hour >= 16 and not checked_in_today:
+            status = "On leave"
         elif user and user.alert_active_from and user.alert_active_from > now:
             status = "Starts tomorrow"
         assigned = controllers_for_group(row.group_name) or controllers_for_region(row.region)
         controller = ", ".join(c.name for c in assigned) or row.controller or ""
         roster.append(dict(id=row.id, name=row.name, username=row.username or (user.username if user else "") or "",
-                           telegram_id=str(user.telegram_user_id if user else row.telegram_user_id or ""),
+                           telegram_id=str(tid_val or ""),
                            employee_id=row.employee_id or "",
                            group=row.group_name, group_id=str(gid) if group else "", region=row.region,
                            dealer=row.dealer, controller=controller, position=row.position, shift=row.working_time,
                            break_alert=break_alert_for_shift(row.working_time),
                            status=status, bound=bool(user), enabled=bool(row.is_active),
+                           checked_in_today=checked_in_today,
                            leave_start=user.alert_pause_start if user else None,
                            leave_end=user.alert_paused_until if user else None,
                            leave_reason=user.alert_pause_reason if user else None))
@@ -112,7 +137,7 @@ def snapshot(db, online, preview):
             for r in incidents
         ],
     )
-    return dict(now=now, master_date=None if preview else "2026-11-14", timezone=settings_obj.APP_TIMEZONE, online=online, preview=preview,
+    return dict(now=now, auto_al_active=bool(now.hour >= 16), master_date=None if preview else "2026-11-14", timezone=settings_obj.APP_TIMEZONE, online=online, preview=preview,
                 alerts_enabled=prefs is None or prefs.alerts_enabled,
                 missing_report_followup_enabled=prefs is None or (getattr(prefs, "missing_report_followup_enabled", True) is not False),
                 bot_paused_until=bot_paused_until,
@@ -253,24 +278,77 @@ def analytics(db, days: int = 7, *, from_date: date | None = None, to_date: date
         reg, dlr = _resolve_reg_dealer(gname, raw_reg, raw_dlr)
         _scope_row(str(d_val)[:10], reg, dlr)["miss"] += n
 
-    for u in db.query(SAUser).filter(
-        SAUser.is_from_list == 1,
-        SAUser.alert_paused_until.isnot(None),
-        SAUser.alert_paused_until >= start,
-    ).all():
-        reg, dlr = _resolve_reg_dealer(u.group_name, u.region, u.dealer, u.telegram_user_id)
-        for d in dates:
-            d_start = datetime.combine(d, time.min)
-            d_end = d_start + timedelta(days=1)
-            if u.alert_paused_until >= d_start and (u.alert_pause_start is None or u.alert_pause_start < d_end):
-                d_str = str(d)
+    # Auto-AL at/after 16:00 PM local time (and for past dates with activity): AL = inactive SA (Total All SA - Active)
+    now_local = local_now()
+    auto_al_dates = {
+        d for d in dates
+        if (d < today and series[str(d)]["pins"] > 0) or (d == today and now_local.hour >= 16)
+    }
+    manual_al_dates = [d for d in dates if d not in auto_al_dates]
+
+    if auto_al_dates:
+        roster_scope_counts = Counter()
+        for r_reg, r_dlr in db.query(SAList.region, SAList.dealer).filter(
+            SAList.is_deleted == 0, SAList.is_active == 1
+        ).all():
+            reg_k = (r_reg or "").strip().upper()
+            dlr_k = (r_dlr or "").strip().upper()
+            if reg_k:
+                roster_scope_counts[(reg_k, dlr_k)] += 1
+
+        active_by_day_scope: dict[tuple[str, str, str], set[int]] = {}
+        for d_val, gname, raw_reg, raw_dlr, tid in (
+            db.query(
+                func.date(pin_stamp),
+                PinHistory.group_name,
+                PinHistory.region,
+                PinHistory.dealer,
+                PinHistory.telegram_user_id,
+            )
+            .filter(PinHistory.group_id < 0, pin_stamp >= start, pin_stamp < end)
+            .distinct()
+            .all()
+        ):
+            if not tid:
+                continue
+            d_str = str(d_val)[:10]
+            reg, dlr = _resolve_reg_dealer(gname, raw_reg, raw_dlr, tid)
+            active_by_day_scope.setdefault((d_str, reg, dlr), set()).add(int(tid))
+
+        for d in sorted(auto_al_dates):
+            d_str = str(d)
+            for (reg_k, dlr_k), total_cnt in roster_scope_counts.items():
+                act_cnt = len(active_by_day_scope.get((d_str, reg_k, dlr_k), ()))
+                al_cnt = max(0, total_cnt - act_cnt)
+                if al_cnt <= 0:
+                    continue
                 if d_str in series:
-                    series[d_str]["al"] += 1
+                    series[d_str]["al"] += al_cnt
                 regional.setdefault(
-                    reg,
-                    dict(region=reg, reports=0, pins=0, alerts=0, al=0, reasons=0, written_reasons=0, unwritten_reasons=0),
-                )["al"] += 1
-                _scope_row(d_str, reg, dlr)["al"] += 1
+                    reg_k,
+                    dict(region=reg_k, reports=0, pins=0, alerts=0, al=0, reasons=0, written_reasons=0, unwritten_reasons=0),
+                )["al"] += al_cnt
+                _scope_row(d_str, reg_k, dlr_k)["al"] += al_cnt
+
+    if manual_al_dates:
+        for u in db.query(SAUser).filter(
+            SAUser.is_from_list == 1,
+            SAUser.alert_paused_until.isnot(None),
+            SAUser.alert_paused_until >= start,
+        ).all():
+            reg, dlr = _resolve_reg_dealer(u.group_name, u.region, u.dealer, u.telegram_user_id)
+            for d in manual_al_dates:
+                d_start = datetime.combine(d, time.min)
+                d_end = d_start + timedelta(days=1)
+                if u.alert_paused_until >= d_start and (u.alert_pause_start is None or u.alert_pause_start < d_end):
+                    d_str = str(d)
+                    if d_str in series:
+                        series[d_str]["al"] += 1
+                    regional.setdefault(
+                        reg,
+                        dict(region=reg, reports=0, pins=0, alerts=0, al=0, reasons=0, written_reasons=0, unwritten_reasons=0),
+                    )["al"] += 1
+                    _scope_row(d_str, reg, dlr)["al"] += 1
 
     written_alerts = 0
     for group, count in db.query(MissingSalePhotoAlert.group_name, func.count(MissingSalePhotoAlert.id)).filter(

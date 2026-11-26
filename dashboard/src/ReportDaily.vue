@@ -86,7 +86,9 @@ function summarize(rows, label) {
       out.skus[k] += r.skus?.[k] || 0
     }
   }
-  out.al = Math.max(0, out.total_all_sa - out.active)
+  if (payload.value?.auto_al) {
+    out.al = Math.max(0, out.total_all_sa - out.active)
+  }
   return out
 }
 
@@ -301,7 +303,7 @@ function exportCsv() {
       <div class="rd-kpi">
         <span class="rd-kpi-label">Annual Leave (AL)</span>
         <strong class="rd-kpi-value">{{ num(kpiSource.al) }}</strong>
-        <span class="rd-kpi-sub">On approved leave</span>
+        <span class="rd-kpi-sub">{{ payload?.auto_al ? 'Auto AL (after 16:00 · inactive SA)' : 'On approved leave (auto at 16:00)' }}</span>
       </div>
       <div class="rd-kpi">
         <span class="rd-kpi-label">Visit Coverage</span>

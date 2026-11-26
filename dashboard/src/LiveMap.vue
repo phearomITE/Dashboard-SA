@@ -86,8 +86,15 @@ const rosterPool=computed(()=>{
     &&(!term||[r.name,r.username,r.telegram_id,r.employee_id].some(v=>String(v||'').toLocaleLowerCase().includes(term))))
 })
 const isOnLeave=r=>Boolean(r.leave_end&&r.leave_end.slice(0,10)>=fromDate.value&&(!r.leave_start||r.leave_start.slice(0,10)<=toDate.value))
+const isAutoAlActive=computed(()=>{
+  if(toDate.value<today.value)return true
+  if(toDate.value>today.value)return false
+  if(s.data?.auto_al_active)return true
+  const h=Number((s.data?.now||'').slice(11,13))
+  return Number.isFinite(h)?h>=16:new Date().getHours()>=16
+})
 const checkInSaCount=computed(()=>selected.value?(events.value.length?1:0):employees.value.length)
-const alCount=computed(()=>rosterPool.value.filter(isOnLeave).length)
+const alCount=computed(()=>isAutoAlActive.value?Math.max(0,rosterPool.value.length-checkInSaCount.value):rosterPool.value.filter(isOnLeave).length)
 const missSaCount=computed(()=>Math.max(0,rosterPool.value.length-checkInSaCount.value-alCount.value))
 const groupPool=computed(()=>{
   const groups=(s.data?.groups||[]).filter(g=>{

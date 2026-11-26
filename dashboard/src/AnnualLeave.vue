@@ -10,16 +10,30 @@ const {s}=useWorkspace()
 const group=ref(props.groupId),query=ref(''),state=ref('all'),controller=ref(''),fromDate=ref(''),toDate=ref('')
 watch(()=>props.groupId,value=>{group.value=value})
 const now=computed(()=>new Date(s.data.now))
+const isAutoAlTime=computed(()=>Boolean(s.data?.auto_al_active)||now.value.getHours()>=16)
+const isAutoAlRow=row=>isAutoAlTime.value&&Boolean(row.enabled)&&!row.checked_in_today
 const leaveState=row=>{
-  if(!row.leave_end||new Date(row.leave_end)<now.value)return 'none'
-  return row.leave_start&&new Date(row.leave_start)>now.value?'scheduled':'active'
+  if(row.leave_end&&new Date(row.leave_end)>=now.value){
+    return row.leave_start&&new Date(row.leave_start)>now.value?'scheduled':'active'
+  }
+  return isAutoAlRow(row)?'active':'none'
 }
-const leaveType=row=>({AL_DAY:'Full day',AL_MORNING:'Morning',AL_AFTERNOON:'Afternoon',AL_RANGE:'Date range'})[row.leave_reason]||'Annual leave'
+const leaveType=row=>{
+  if(row.leave_end&&new Date(row.leave_end)>=now.value){
+    return ({AL_DAY:'Full day',AL_MORNING:'Morning',AL_AFTERNOON:'Afternoon',AL_RANGE:'Date range'})[row.leave_reason]||'Annual leave'
+  }
+  return isAutoAlRow(row)?'Auto AL (16:00)':'Annual leave'
+}
 const leaveDates=row=>{
-  if(!row.leave_start||!row.leave_end)return '—'
-  const first=dateLabel(row.leave_start.slice(0,10),{day:'numeric',month:'short',year:'numeric'})
-  const last=dateLabel(row.leave_end.slice(0,10),{day:'numeric',month:'short',year:'numeric'})
-  return first===last?first:first+' – '+last
+  if(row.leave_start&&row.leave_end&&new Date(row.leave_end)>=now.value){
+    const first=dateLabel(row.leave_start.slice(0,10),{day:'numeric',month:'short',year:'numeric'})
+    const last=dateLabel(row.leave_end.slice(0,10),{day:'numeric',month:'short',year:'numeric'})
+    return first===last?first:first+' – '+last
+  }
+  if(isAutoAlRow(row)){
+    return dateLabel(String(s.data.now||'').slice(0,10),{day:'numeric',month:'short',year:'numeric'})
+  }
+  return '—'
 }
 const rows=computed(()=>s.data.roster.filter(row=>{
   const term=query.value.trim().toLocaleLowerCase()
