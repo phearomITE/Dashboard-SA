@@ -287,7 +287,7 @@ async function load(reset=false){
 }
 watch([fromDate,toDate],()=>{if(fromDate.value&&toDate.value&&fromDate.value>toDate.value)fromDate.value=toDate.value;load(true)})
 function poll(){if(!document.hidden&&toDate.value===today.value&&!loading.value&&!uploading.value)load()}
-onMounted(()=>{load();timer=setInterval(poll,10000);document.addEventListener('visibilitychange',poll)})
+onMounted(()=>{load();timer=setInterval(poll,30000);document.addEventListener('visibilitychange',poll)})
 onUnmounted(()=>{serial++;roadSerial++;clearInterval(timer);document.removeEventListener('visibilitychange',poll)})
 function openImport(){file.value=null;uploadError.value='';dialog.value.querySelector('input').value='';dialog.value.showModal()}
 async function upload(){
@@ -336,7 +336,7 @@ function template(){
     <section class="map-board panel">
       <div class="map-pane">
         <div class="map-panel-head"><div class="map-heading"><MapPin :size="19"/><h2>Check-in map</h2></div>
-          <div class="map-head-actions"><span v-if="fromDate===today&&toDate===today" class="map-live"><i/>{{s.preview?'Sample day':'Live · 10s'}}</span>
+          <div class="map-head-actions"><span v-if="fromDate===today&&toDate===today" class="map-live"><i/>{{s.preview?'Sample day':'Live · 30s'}}</span>
             <span v-else class="map-historical">Historical</span><button class="icon" aria-label="Refresh check-ins" :disabled="loading" @click="load()"><RefreshCw :size="15" :class="{spin:loading}"/></button></div></div>
         <CheckinMap :events="events" :origins="origins" :road-routes="roadRoutes" :selected="selected" :focused="focused" :fit-key="fitKey" @select="selectEmployee" @focus="focused=$event"/>
         <div class="map-footer"><span><i class="legend-stop"/>Outlet check-in</span><span><i class="legend-dealer"/>Dealer origin</span><span class="map-timezone">{{s.data.timezone}}</span></div>

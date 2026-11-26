@@ -164,9 +164,9 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
     start_dt = datetime.combine(start_day, time.min)
     end_dt = datetime.combine(end_day + timedelta(days=1), time.min)
 
-    # 1. Roster members (Sales Team counts + fallback scope lookup)
+    # 1. Roster members (Sales Team counts + fallback scope lookup) — projected columns to minimize DB egress
     roster_rows = (
-        db.query(SAList)
+        db.query(SAList.region, SAList.dealer, SAList.telegram_user_id, SAList.position)
         .filter(SAList.is_deleted == 0, SAList.is_active == 1)
         .all()
     )
@@ -233,10 +233,18 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
         if dkey:
             al_tids_dealer[dkey].add(tid)
 
-    # 3. Check-ins (PinHistory) -> Active SAs, Districts, Communes, # Outlets Visit
+    # 3. Check-ins (PinHistory) -> Active SAs, Districts, Communes, # Outlets Visit (projected columns)
     stamp = func.coalesce(PinHistory.event_at, PinHistory.pinned_at)
     pins = (
-        db.query(PinHistory)
+        db.query(
+            PinHistory.telegram_user_id,
+            PinHistory.group_name,
+            PinHistory.region,
+            PinHistory.dealer,
+            PinHistory.province,
+            PinHistory.district,
+            PinHistory.commune,
+        )
         .filter(PinHistory.group_id < 0, stamp >= start_dt, stamp < end_dt)
         .all()
     )
@@ -274,9 +282,17 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
             if comm:
                 communes_dealer[dkey].add((prov, dist, comm))
 
-    # 4. SalePhotoReport -> Execution Purchase outlet By SKU (deduplicated per album / outlet)
+    # 4. SalePhotoReport -> Execution Purchase outlet By SKU (projected columns, deduplicated per album / outlet)
     reports = (
-        db.query(SalePhotoReport)
+        db.query(
+            SalePhotoReport.id,
+            SalePhotoReport.telegram_user_id,
+            SalePhotoReport.group_id,
+            SalePhotoReport.group_name,
+            SalePhotoReport.submitted_at,
+            SalePhotoReport.media_group_id,
+            SalePhotoReport.caption,
+        )
         .filter(
             SalePhotoReport.group_id < 0,
             SalePhotoReport.submitted_at >= start_dt,

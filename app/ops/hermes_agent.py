@@ -51,8 +51,25 @@ class HermesOpsAgent:
         self._attempt_history: dict[str, deque[float]] = defaultdict(deque)
         self._last_escalated_alert_at: dict[str, float] = {}
         self._active_signatures: set[str] = set()
+        self._cached_prefs: tuple[bool, bool, int, int | None] | None = None
+        self._cached_prefs_until: float = 0.0
+        self._db_quota_blocked_until: float = 0.0
+        self._last_storage_check_at: float = 0.0
         self.last_watchdog_at = None
         self.current_state = "healthy"  # healthy | healing | escalated
+
+    @staticmethod
+    def _is_db_quota_error(text_or_exc: Exception | str) -> bool:
+        low = str(text_or_exc or "").lower()
+        return any(
+            k in low
+            for k in (
+                "exceeded the quota",
+                "upgrade your plan",
+                "compute time quota",
+                "data transfer quota",
+            )
+        )
 
     def attach_bot(self, bot) -> None:
         self._bot = bot
@@ -85,22 +102,42 @@ class HermesOpsAgent:
 
     def _load_prefs_sync(self) -> tuple[bool, bool, int, int | None]:
         cfg = get_settings()
+        now_mono = time.monotonic()
+        if self._cached_prefs is not None and (
+            now_mono < self._cached_prefs_until or now_mono < self._db_quota_blocked_until
+        ):
+            return self._cached_prefs
+        if now_mono < self._db_quota_blocked_until:
+            return (
+                cfg.HERMES_ENABLED,
+                cfg.HERMES_AUTO_HEAL,
+                -1004464440125,
+                cfg.HERMES_ERROR_TOPIC_ID,
+            )
         db = self._session_factory()
         try:
             prefs = db.get(MonitoringPreferences, 1)
             if prefs is None:
-                return (
+                res = (
                     cfg.HERMES_ENABLED,
                     cfg.HERMES_AUTO_HEAL,
                     -1004464440125,
                     cfg.HERMES_ERROR_TOPIC_ID,
                 )
-            enabled = bool(prefs.hermes_enabled) if prefs.hermes_enabled is not None else cfg.HERMES_ENABLED
-            auto_heal = bool(prefs.hermes_auto_heal) if prefs.hermes_auto_heal is not None else cfg.HERMES_AUTO_HEAL
-            chat_id = int(prefs.controller_alert_group_id or -1004464440125)
-            topic_id = int(prefs.hermes_error_topic_id) if prefs.hermes_error_topic_id else cfg.HERMES_ERROR_TOPIC_ID
-            return enabled, auto_heal, chat_id, topic_id
-        except Exception:
+            else:
+                enabled = bool(prefs.hermes_enabled) if prefs.hermes_enabled is not None else cfg.HERMES_ENABLED
+                auto_heal = bool(prefs.hermes_auto_heal) if prefs.hermes_auto_heal is not None else cfg.HERMES_AUTO_HEAL
+                chat_id = int(prefs.controller_alert_group_id or -1004464440125)
+                topic_id = int(prefs.hermes_error_topic_id) if prefs.hermes_error_topic_id else cfg.HERMES_ERROR_TOPIC_ID
+                res = (enabled, auto_heal, chat_id, topic_id)
+            self._cached_prefs = res
+            self._cached_prefs_until = now_mono + 300.0
+            return res
+        except Exception as exc:
+            if self._is_db_quota_error(exc):
+                self._db_quota_blocked_until = now_mono + 900.0
+            if self._cached_prefs is not None:
+                return self._cached_prefs
             return (
                 cfg.HERMES_ENABLED,
                 cfg.HERMES_AUTO_HEAL,
@@ -269,6 +306,27 @@ class HermesOpsAgent:
             return {"status": "disabled"}
 
         raw_msg = f"{type(exc_or_msg).__name__}: {exc_or_msg}" if isinstance(exc_or_msg, Exception) else str(exc_or_msg)
+        if self._is_db_quota_error(raw_msg):
+            now_mono = time.monotonic()
+            self._db_quota_blocked_until = now_mono + 900.0
+            self.current_state = "escalated"
+            quota_sig = "db:quota_exceeded"
+            last_sent = self._last_escalated_alert_at.get(quota_sig, 0.0)
+            if (now_mono - last_sent) >= self.ESCALATION_ALERT_COOLDOWN_SECONDS or last_sent == 0.0:
+                detected_text = format_detected_message(
+                    component=component,
+                    detected_at=local_now(),
+                    symptoms=f"{raw_msg}" + (f" ({context_info})" if context_info else ""),
+                    investigation="Neon PostgreSQL account/project quota exceeded (Compute, Data Transfer, or Storage).",
+                    cause="គណនី Database Neon ពេញ Quota — មិនអាចតភ្ជាប់ Database បានទេ (Neon quota exceeded).",
+                    next_action="Upgrade Neon plan ឬប្ដូរ DATABASE_URL ថ្មីនៅក្នុង Render Environment Variables។",
+                    memory_note="DB writes paused for 15 min to prevent log/connection storm.",
+                    severity="critical",
+                )
+                await send_detect_error_alert(active_bot, detected_text, chat_id=chat_id, topic_id=topic_id)
+                self._last_escalated_alert_at[quota_sig] = now_mono
+            return {"status": "quota_blocked", "signature": quota_sig}
+
         signature = self.normalize_signature(component, exc_or_msg)
         if signature in self._active_signatures:
             return {"status": "in_progress", "signature": signature}
@@ -580,17 +638,20 @@ class HermesOpsAgent:
                     f"Detected {blank_geo} blank province/district/commune pin(s) and {zero_dist} zero distance row(s).",
                 ))
 
-            # Check 3: Database Disk Quota Monitor (Neon 512 MB quota)
+            # Check 3: Database Disk Quota Monitor (Neon 512 MB quota) — check every 15 minutes to save compute/egress
             from app.ops.playbooks import get_database_storage_report, get_server_resource_report
             cfg = get_settings()
-            storage = get_database_storage_report(self._session_factory)
-            if storage["pct_used"] >= float(cfg.DB_QUOTA_WARN_PCT or 85.0):
-                top_tbls = ", ".join(f"{t['name']}={t['mb']}MB" for t in storage["tables"][:3])
-                issues.append((
-                    "database",
-                    f"Database storage quota warning: {storage['total_mb']} MB / {storage['quota_mb']} MB "
-                    f"({storage['pct_used']}%). Top tables: {top_tbls}",
-                ))
+            now_mono = time.monotonic()
+            if (now_mono - self._last_storage_check_at) >= 900.0:
+                self._last_storage_check_at = now_mono
+                storage = get_database_storage_report(self._session_factory)
+                if storage["pct_used"] >= float(cfg.DB_QUOTA_WARN_PCT or 85.0):
+                    top_tbls = ", ".join(f"{t['name']}={t['mb']}MB" for t in storage["tables"][:3])
+                    issues.append((
+                        "database",
+                        f"Database storage quota warning: {storage['total_mb']} MB / {storage['quota_mb']} MB "
+                        f"({storage['pct_used']}%). Top tables: {top_tbls}",
+                    ))
 
             # Check 4: Render Container Resources Monitor (RAM, sustained process CPU, critical Disk)
             res = get_server_resource_report()
@@ -622,8 +683,14 @@ class HermesOpsAgent:
     async def run_watchdog(self, bot=None) -> dict:
         """Proactive periodic health check + auto-remediation."""
         active_bot = bot or self._bot
+        now = local_now()
+        self.last_watchdog_at = now
+        # Let Neon PostgreSQL auto-suspend overnight (19:00–06:00 local) to preserve Free Tier compute quota.
+        if now.hour < 6 or now.hour >= 19:
+            return {"status": "overnight_sleep", "issues": 0}
+        if time.monotonic() < self._db_quota_blocked_until:
+            return {"status": "quota_cooldown", "issues": 0}
         enabled, _, _, _ = await asyncio.to_thread(self._load_prefs_sync)
-        self.last_watchdog_at = local_now()
         if not enabled:
             return {"status": "disabled", "issues": 0}
 

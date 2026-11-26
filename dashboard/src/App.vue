@@ -40,13 +40,13 @@ function route() {
 function go(target) { location.hash = target; mobile.value = false }
 let timer
 function pollWorkspace() {
-  // LiveMap, ReportDaily, and MissingReport already have their own dedicated 10s live pollers.
+  // LiveMap, ReportDaily, and MissingReport already have their own dedicated 30s live pollers.
   if (['live-map', 'report-daily', 'missing-report'].includes(page.value)) return
   if (s.signedIn && !document.hidden && !s.busy && !s.loading && !s.form) refresh()
 }
 onMounted(async () => {
   route(); window.addEventListener('hashchange', route); await start()
-  timer = setInterval(pollWorkspace, 10000)
+  timer = setInterval(pollWorkspace, 30000)
   document.addEventListener('visibilitychange', pollWorkspace)
 })
 onUnmounted(() => {

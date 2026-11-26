@@ -191,7 +191,7 @@ function poll() {
 
 onMounted(() => {
   load()
-  timer = setInterval(poll, 10000)
+  timer = setInterval(poll, 30000)
   document.addEventListener('visibilitychange', poll)
 })
 
@@ -276,7 +276,7 @@ function exportCsv() {
             <button type="button" :class="{ active: viewMode === 'region' }" @click="viewMode = 'region'">By Region</button>
             <button type="button" :class="{ active: viewMode === 'dealer' }" @click="viewMode = 'dealer'">By Dealer</button>
           </div>
-          <span v-if="fromDate === today && toDate === today" class="map-live"><i />Live · 10s</span>
+          <span v-if="fromDate === today && toDate === today" class="map-live"><i />Live · 30s</span>
           <span v-else class="map-historical">Historical</span>
           <button type="button" class="icon" aria-label="Refresh daily report" :disabled="loading" @click="load()">
             <RefreshCw :size="15" :class="{ spin: loading }" />

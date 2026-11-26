@@ -32,6 +32,11 @@ class PlaybookResult:
 def classify_playbook(component: str, error_text: str) -> tuple[str, str]:
     """Map an error message & component to an allowlisted safe playbook + root cause."""
     msg = (error_text or "").lower()
+    if any(k in msg for k in ("exceeded the quota", "upgrade your plan", "compute time quota", "data transfer quota")):
+        return (
+            "escalate_unknown",
+            "គណនី Database Neon ពេញ Quota (Compute/Data Transfer/Storage) — ត្រូវ Upgrade ឬប្ដូរ DATABASE_URL (Neon PostgreSQL account/project quota exceeded).",
+        )
     if any(k in msg for k in ("queuepool", "remaining connection slots", "too many clients", "connection timed out", "server closed the connection", "ssl syscall error", "operationalerror")):
         return (
             "db_pool_recovery",

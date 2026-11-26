@@ -64,7 +64,7 @@ function pollMissing(){
 watch([from,to],load)
 onMounted(()=>{
   load()
-  pollTimer=setInterval(pollMissing,10000)
+  pollTimer=setInterval(pollMissing,30000)
   document.addEventListener('visibilitychange',pollMissing)
 })
 onUnmounted(()=>{

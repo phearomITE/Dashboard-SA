@@ -115,7 +115,7 @@ class Settings(BaseSettings):
     HERMES_ENABLED: bool = True
     HERMES_AUTO_HEAL: bool = True
     HERMES_AUTO_REDEPLOY: bool = True
-    HERMES_WATCHDOG_SECONDS: int = 60
+    HERMES_WATCHDOG_SECONDS: int = 300
     HERMES_REDEPLOY_COOLDOWN_SECONDS: int = 900
     HERMES_ERROR_TOPIC_ID: int | None = None
     DB_QUOTA_MB: int = 512

@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 from telegram.error import TelegramError
 
@@ -225,8 +225,8 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
         return await coro
 
     def cached_endpoint(key, ttl_seconds, compute):
-        # 3-second micro-cache deduplicates concurrent burst requests while staying live real-time.
-        live_ttl = min(int(ttl_seconds), 3)
+        # Honor endpoint TTL (up to 60s) to prevent excessive PostgreSQL egress/compute burn while staying live.
+        live_ttl = min(max(int(ttl_seconds), 0), 60)
         if not preview and live_ttl > 0:
             now_utc = datetime.now(timezone.utc)
             entry = api_cache.get(key)
@@ -273,6 +273,21 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
         if path.startswith("/api/") and not path.startswith("/api/profile-photo/"):
             response.headers["Cache-Control"] = "no-store"
         return response
+
+    @app.exception_handler(OperationalError)
+    async def db_unavailable(request, error):
+        msg = str(error or "").lower()
+        if "exceeded the quota" in msg or "upgrade your plan" in msg:
+            return JSONResponse(
+                {
+                    "detail": "Database quota exceeded on Neon PostgreSQL. Please upgrade your Neon plan or switch DATABASE_URL in Render."
+                },
+                status_code=503,
+            )
+        return JSONResponse(
+            {"detail": "Database temporarily unavailable. Please retry in a moment."},
+            status_code=503,
+        )
 
     @app.exception_handler(IntegrityError)
     async def duplicate(request, error):
@@ -326,7 +341,7 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
     @app.get("/api/workspace")
     def workspace():
         online = bool(bot and bot.running and bot.updater and bot.updater.running)
-        res = cached_endpoint(("workspace", online), 30, lambda db: snapshot(db, online, preview))
+        res = cached_endpoint(("workspace", online), 45, lambda db: snapshot(db, online, preview))
         for item in res.get("roster", ()):
             if item.get("telegram_id", "").isdigit():
                 known_ids.add(int(item["telegram_id"]))
@@ -389,9 +404,9 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
             t = to_date or from_date or day or local_now().date()
             if t < f or (t - f).days > 366:
                 raise HTTPException(422, "Choose a valid date range of up to 367 days.")
-            return cached_endpoint(("live-map", str(f), str(t)), 15, lambda db: map_day(db, t, from_date=f, to_date=t))
+            return cached_endpoint(("live-map", str(f), str(t)), 30, lambda db: map_day(db, t, from_date=f, to_date=t))
         target = day or local_now().date()
-        return cached_endpoint(("live-map", str(target)), 15, lambda db: map_day(db, target))
+        return cached_endpoint(("live-map", str(target)), 30, lambda db: map_day(db, target))
 
     @app.get("/api/live-map/areas")
     def areas(west: float = 102, south: float = 9, east: float = 108, north: float = 15, detail: bool = False):
@@ -476,7 +491,7 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
         t = to_date or from_date or today
         if t < f or (t - f).days > 366:
             raise HTTPException(422, "Choose a valid date range of up to 367 days.")
-        return cached_endpoint(("report-daily", str(f), str(t)), 10, lambda db: daily_report_data(db, f, t))
+        return cached_endpoint(("report-daily", str(f), str(t)), 30, lambda db: daily_report_data(db, f, t))
 
     @app.get("/api/report-daily/export")
     def report_daily_export(from_date: date | None = None, to_date: date | None = None):
@@ -485,7 +500,7 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
         t = to_date or from_date or today
         if t < f or (t - f).days > 366:
             raise HTTPException(422, "Choose a valid date range of up to 367 days.")
-        data = cached_endpoint(("report-daily", str(f), str(t)), 10, lambda db: daily_report_data(db, f, t))
+        data = cached_endpoint(("report-daily", str(f), str(t)), 30, lambda db: daily_report_data(db, f, t))
         content = build_daily_report_workbook(data)
         filename = f"daily-sales-report-{f.isoformat()}-to-{t.isoformat()}.xlsx"
         return Response(
@@ -580,7 +595,7 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
         if from_date and to_date and (to_date < from_date or (to_date - from_date).days > 366):
             raise HTTPException(422, "Choose a valid date range of up to 367 days.")
         key = ("analytics", str(from_date or ""), str(to_date or ""), days)
-        return cached_endpoint(key, 30, lambda db: analytics(db, days, from_date=from_date, to_date=to_date))
+        return cached_endpoint(key, 60, lambda db: analytics(db, days, from_date=from_date, to_date=to_date))
 
     @app.get("/api/activity")
     def events(kind: Literal["all", "reports", "pins", "alerts"] = "all",
@@ -590,13 +605,13 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
         if from_date and to_date and (to_date < from_date or (to_date - from_date).days > 366):
             raise HTTPException(422, "Choose a valid date range of up to 367 days.")
         key = ("activity", str(from_date or ""), str(to_date or ""), days, kind, page, size)
-        return cached_endpoint(key, 15, lambda db: activity(db, days, kind, page, size, from_date=from_date, to_date=to_date))
+        return cached_endpoint(key, 30, lambda db: activity(db, days, kind, page, size, from_date=from_date, to_date=to_date))
 
     @app.get("/api/missing-report")
     def missing(from_date: date, to_date: date):
         if to_date < from_date or (to_date - from_date).days > 366:
             raise HTTPException(422, "Choose a valid date range of up to 367 days.")
-        return cached_endpoint(("missing-report", str(from_date), str(to_date)), 15, lambda db: missing_report(db, from_date, to_date))
+        return cached_endpoint(("missing-report", str(from_date), str(to_date)), 30, lambda db: missing_report(db, from_date, to_date))
 
     @app.put("/api/missing-report/{telegram_id}")
     def edit_missing_report(telegram_id: int, body: MissReportEdit, db=Depends(write)):
