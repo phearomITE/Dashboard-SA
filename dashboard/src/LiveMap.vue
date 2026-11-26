@@ -11,6 +11,7 @@ const today=ref(s.data.now.slice(0,10)),fromDate=ref(today.value),toDate=ref(tod
 const records=ref([]),reportRecords=ref([]),missRecords=ref([]),dealers=ref([]),error=ref(''),loading=ref(false),firstLoad=ref(true)
 const selected=ref(''),focused=ref(null),search=ref(''),dialog=ref(null),file=ref(null),uploadError=ref(''),uploading=ref(false)
 const checkInDetailOpen=ref(false),detailSearch=ref('')
+const groupDetailOpen=ref(false),groupDetailSearch=ref(''),groupStatusFilter=ref('All')
 const reasons=ref({})
 const clock=stamp=>new Date(stamp).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'})
 function formatDetailDate(stamp){
@@ -104,6 +105,37 @@ const activeGroupCount=computed(()=>{
   const activeNames=new Set(events.value.map(p=>String(p.group||'').trim()).filter(Boolean))
   return activeNames.size
 })
+const groupDetailRows=computed(()=>{
+  const byGroup=new Map()
+  for(const p of events.value){
+    const key=String(p.group||'').trim()
+    if(!key)continue
+    if(!byGroup.has(key))byGroup.set(key,{checkIns:0,sas:new Set()})
+    const entry=byGroup.get(key)
+    entry.checkIns+=1
+    if(p.employee_id)entry.sas.add(p.employee_id)
+  }
+  const term=groupDetailSearch.value.trim().toLocaleLowerCase()
+  return groupPool.value.map(g=>{
+    const name=String(g.name||'').trim()
+    const stats=byGroup.get(name)
+    const checkIns=stats?stats.checkIns:0
+    const saActive=stats?stats.sas.size:0
+    const status=checkIns>0?'Active':'InActive'
+    return {id:g.id||name,name,region:g.region||'—',members:g.members||0,saActive,checkIns,status}
+  }).filter(r=>{
+    if(groupStatusFilter.value!=='All'&&r.status!==groupStatusFilter.value)return false
+    if(term&&![r.name,r.region,r.status].some(v=>String(v||'').toLocaleLowerCase().includes(term)))return false
+    return true
+  }).sort((a,b)=>(a.status===b.status?0:(a.status==='InActive'?-1:1))||a.region.localeCompare(b.region)||a.name.localeCompare(b.name))
+})
+function exportGroupDetailCsv(){
+  const header=['Region','Group Name','Total SA','SA Check In','Total Check In','Status']
+  const lines=[header,...groupDetailRows.value.map(r=>[r.region,r.name,r.members,r.saActive,r.checkIns,r.status])]
+  const csv='\uFEFF'+lines.map(line=>line.map(v=>'"'+String(v??'').replaceAll('"','""')+'"').join(',')).join('\r\n')
+  const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a')
+  a.href=url;a.download=`group-status-${fromDate.value}-to-${toDate.value}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
+}
 const employee=computed(()=>employees.value.find(e=>e.id===selected.value))
 const events=computed(()=>employee.value?filtered.value.filter(p=>p.employee_id===selected.value):filtered.value)
 const detailOutletByEventId=computed(()=>{
@@ -291,7 +323,7 @@ function template(){
       </div>
     </div>
     <div class="map-coverage" aria-label="Filtered geographic coverage">
-      <div class="cov-card"><strong>{{num(totalGroupCount)}} <small>/ {{num(activeGroupCount)}}</small></strong><span>Total Group / Active</span></div>
+      <button type="button" class="cov-card cov-clickable" @click="groupDetailSearch='';groupStatusFilter='All';groupDetailOpen=true"><strong>{{num(totalGroupCount)}} <small>/ {{num(activeGroupCount)}}</small></strong><span>Total Group / Active ↗</span></button>
       <button type="button" class="cov-card cov-clickable" @click="detailSearch='';checkInDetailOpen=true"><strong>{{num(checkInSaCount)}} <small>/ {{num(rosterPool.length)}}</small></strong><span>SA Check In</span></button>
       <button type="button" class="cov-card cov-clickable" @click="detailSearch='';checkInDetailOpen=true"><strong>{{num(events.length)}}</strong><span>Total Check In · Detail ↗</span></button>
       <div class="cov-card"><strong>{{num(alCount)}} <small>/ {{num(rosterPool.length)}}</small></strong><span>AL</span></div>
@@ -335,6 +367,21 @@ function template(){
       </div>
     </section>
   </section>
+  <Teleport v-if="groupDetailOpen" to="body"><div class="dialog-overlay" @click.self="groupDetailOpen=false"><section class="dialog detail-modal" role="dialog" aria-modal="true" aria-labelledby="group-detail-title">
+    <div class="dialog-head"><div><span class="dialog-context">{{num(totalGroupCount)}} Total · {{num(activeGroupCount)}} Active · {{num(Math.max(0,totalGroupCount-activeGroupCount))}} InActive · {{fromDate}} to {{toDate}}</span><h2 id="group-detail-title">Group Status Detail</h2></div>
+      <div class="detail-head-actions">
+        <select v-model="groupStatusFilter" aria-label="Filter group status" style="height:34px;border:1px solid var(--line);border-radius:7px;padding:0 10px;font-size:12px;background:#fff">
+          <option value="All">All ({{num(totalGroupCount)}})</option>
+          <option value="Active">Active ({{num(activeGroupCount)}})</option>
+          <option value="InActive">InActive ({{num(Math.max(0,totalGroupCount-activeGroupCount))}})</option>
+        </select>
+        <label class="detail-search"><Search :size="14"/><input type="search" v-model="groupDetailSearch" placeholder="Search group or region..."></label>
+        <button type="button" class="btn" @click="exportGroupDetailCsv"><Download :size="14"/>Export CSV</button>
+        <button type="button" class="icon" aria-label="Close group detail" @click="groupDetailOpen=false"><X :size="18"/></button></div></div>
+    <div class="detail-table-wrap"><table><thead><tr><th>#</th><th>Region</th><th>Group Name</th><th>SA Check In</th><th>Total Check In</th><th>Status</th></tr></thead>
+      <tbody><tr v-for="(g,idx) in groupDetailRows" :key="g.id"><td>{{idx+1}}</td><td><strong>{{g.region}}</strong></td><td>{{g.name}}</td><td>{{num(g.saActive)}}</td><td>{{num(g.checkIns)}}</td><td><span class="badge" :style="g.status==='Active'?'background:#ecfdf5;color:#008445;border-color:#bbf7d0':'background:#fef2f2;color:#dc2626;border-color:#fecaca'"><i :style="g.status==='Active'?'background:#008445':'background:#dc2626'"/>{{g.status}}</span></td></tr>
+        <tr v-if="!groupDetailRows.length"><td colspan="6" class="miss-empty">No groups match the selected filter.</td></tr></tbody></table></div>
+  </section></div></Teleport>
   <Teleport v-if="checkInDetailOpen" to="body"><div class="dialog-overlay" @click.self="checkInDetailOpen=false"><section class="dialog detail-modal" role="dialog" aria-modal="true" aria-labelledby="checkin-detail-title">
     <div class="dialog-head"><div><span class="dialog-context">{{employee?employee.name:'All filtered employees'}} · {{fromDate}} to {{toDate}}</span><h2 id="checkin-detail-title">check in detail</h2></div>
       <div class="detail-head-actions"><label class="detail-search"><Search :size="14"/><input type="search" v-model="detailSearch" placeholder="Search group, outlet, name, location..."></label>
