@@ -1614,8 +1614,18 @@ def save_location(
         telegram_update_id=telegram_update_id,
     )
     db.add(pin)
-    update_pin_route(db, pin, item)
-    db.commit()
+    try:
+        update_pin_route(db, pin, item)
+        db.commit()
+    except IntegrityError:
+        # Duplicate telegram_update_id during rolling deploy overlap — already persisted.
+        db.rollback()
+        existing_user = (
+            db.query(SAUser)
+            .filter(SAUser.telegram_user_id == telegram_user_id, SAUser.group_id == group_id)
+            .first()
+        )
+        return existing_user or item
     db.refresh(item)
     return item
 
