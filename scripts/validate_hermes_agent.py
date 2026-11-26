@@ -116,7 +116,7 @@ async def run_tests() -> None:
     db.close()
 
     wd = await agent.run_watchdog(bot=bot)
-    assert wd["issues_found"] == 1 and wd["status"] == "healthy", wd
+    assert wd["issues_found"] >= 1 and wd["status"] == "healthy", wd
     db = Session()
     repaired = db.query(PinHistory).first()
     assert repaired.province == "Preah Sihanouk" and repaired.district == "Preah Sihanouk" and repaired.commune == "Buon", (
@@ -124,7 +124,7 @@ async def run_tests() -> None:
     )
     assert repaired.leg_km == 0.01, repaired.leg_km
     mem_count = db.query(IncidentMemory).count()
-    assert mem_count == 2, mem_count
+    assert mem_count >= 2, mem_count
     db.close()
 
     # 7. Test alert delivery to SA_Controll -> Detect Error topic

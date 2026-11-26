@@ -1057,7 +1057,28 @@ def register_or_update_user(
     elif not item.flow_key:
         item.flow_key = flow_key_for_position(item.position, item.working_time)
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Concurrent Telegram photo/album updates inserted the same (telegram_user_id, group_id) first.
+        db.rollback()
+        item = (
+            db.query(SAUser)
+            .filter(SAUser.telegram_user_id == telegram_user_id, SAUser.group_id == group_id)
+            .first()
+        )
+        if item is None:
+            raise
+        if group_name and item.group_name != group_name:
+            item.group_name = group_name
+        if username_norm and item.username != username_norm:
+            item.username = username_norm
+        if official_member is not None and not item.official_name:
+            item.official_name = official_member.get("name") or item.name
+            item.official_username = normalize_username(official_member.get("username"))
+            _apply_member_fields(item, official_member)
+        item.updated_at = now
+        db.commit()
     db.refresh(item)
     return item
 
