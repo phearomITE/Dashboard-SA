@@ -36,7 +36,7 @@ const filteredCountOutlets = computed(() => {
     if (dealerFilter.value && r.dealer !== dealerFilter.value) return false
     if (
       term &&
-      !`${r.region} ${r.dealer} ${r.telegram_id} ${r.sa_name} ${r.sa_id} ${r.sales_type} ${r.district} ${r.commune} ${r.village}`
+      !`${r.region} ${r.dealer} ${r.telegram_id} ${r.sa_name} ${r.sa_id} ${r.sales_type} ${r.district} ${r.commune}`
         .toLowerCase()
         .includes(term)
     ) {
@@ -94,6 +94,14 @@ const byCommuneTotalRow = computed(() => {
     return productPayload.value.by_commune_total
   }
   return summarizeProductRows(filteredByCommune.value)
+})
+
+const uniqueCommunesCount = computed(() => {
+  const seen = new Set()
+  for (const r of filteredByCommune.value) {
+    if (r.commune) seen.add(`${r.province || ''}|${r.district || ''}|${r.commune}`)
+  }
+  return seen.size
 })
 
 function fmtQty(v) {
@@ -366,22 +374,22 @@ function exportCsv() {
     const lines = [
       ['Daily Report Count Outlet'],
       [`Date: ${dateText}`],
-      ['No', 'Region', 'Dealer', 'SA TELEGRAM ID', 'SA Name', 'SA ID', 'Selling Date', 'Sales Type', 'District', 'Commune', 'Village', 'Purchase Outlet', ...prods, 'Total'],
+      ['No', 'Region', 'Dealer', 'SA TELEGRAM ID', 'SA Name', 'SA ID', 'Selling Date', 'Sales Type', 'District', 'Commune', 'Purchase Outlet', ...prods, 'Total'],
       ...filteredCountOutlets.value.map((r, i) => [
         i + 1, r.region, r.dealer, r.telegram_id, r.sa_name, r.sa_id, r.selling_date, r.sales_type,
-        r.district, r.commune, r.village, r.purchase_outlet,
+        r.district, r.commune, r.purchase_outlet,
         ...prods.map(p => r.products?.[p] || 0), r.total,
       ]),
-      ['Grand Total', '', '', '', '', '', '', '', '', '', '', countOutletsTotalRow.value.purchase_outlet, ...prods.map(p => countOutletsTotalRow.value.products?.[p] || 0), countOutletsTotalRow.value.total],
+      ['Grand Total', '', '', '', '', '', '', '', '', '', countOutletsTotalRow.value.purchase_outlet, ...prods.map(p => countOutletsTotalRow.value.products?.[p] || 0), countOutletsTotalRow.value.total],
       [],
       ['Daily Report By Commune'],
-      [`Date: ${dateText}`],
+      [`Date: ${dateText}`, `Communes: ${uniqueCommunesCount.value} / 1,651`],
       ['No', 'Region', 'Dealer', 'Province', 'District', 'Commune', 'Selling Date', 'Purchase Outlet', ...prods, 'Total'],
       ...filteredByCommune.value.map((r, i) => [
         i + 1, r.region, r.dealer, r.province, r.district, r.commune, r.selling_date, r.purchase_outlet,
         ...prods.map(p => r.products?.[p] || 0), r.total,
       ]),
-      ['Grand Total', '', '', '', '', '', '', byCommuneTotalRow.value.purchase_outlet, ...prods.map(p => byCommuneTotalRow.value.products?.[p] || 0), byCommuneTotalRow.value.total],
+      ['Grand Total', '', '', '', '', `${uniqueCommunesCount.value} / 1,651`, '', byCommuneTotalRow.value.purchase_outlet, ...prods.map(p => byCommuneTotalRow.value.products?.[p] || 0), byCommuneTotalRow.value.total],
     ]
     const csv = '\uFEFF' + lines.map(row => row.map(v => '"' + String(v ?? '').replaceAll('"', '""') + '"').join(',')).join('\r\n')
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
@@ -809,7 +817,7 @@ function exportCsv() {
         <div class="rd-card-title">
           <h2>Daily Report Count Outlet</h2>
           <div class="rd-card-meta">
-            <span>Showing {{ filteredCountOutlets.length }} rows · 1 Carton = 0.5 Outlet · ≥2 Cartons = 1 Outlet</span>
+            <span>Showing {{ filteredCountOutlets.length }} rows · Purchase Outlet = Cartons / 2 (1 Ctn = 0.5 · 2 Ctns = 1 · 4 Ctns = 2)</span>
             <span>Date: {{ fromDate === toDate ? fromDate : `${fromDate} to ${toDate}` }}</span>
           </div>
         </div>
@@ -828,14 +836,13 @@ function exportCsv() {
               <th>Sales Type</th>
               <th>District</th>
               <th>Commune</th>
-              <th>Village</th>
               <th class="rd-group-border">Purchase Outlet</th>
               <th v-for="(prod, pi) in perfProducts" :key="prod" class="sku-col" :class="{ 'rd-group-border': pi === 0 }">{{ prod }}</th>
               <th class="rd-group-border">Total</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(r, idx) in filteredCountOutlets" :key="`${r.telegram_id}-${r.selling_date}-${r.sales_type}-${r.district}-${r.commune}-${r.village}-${idx}`">
+            <tr v-for="(r, idx) in filteredCountOutlets" :key="`${r.telegram_id}-${r.selling_date}-${r.sales_type}-${r.district}-${r.commune}-${idx}`">
               <td class="sticky-col-1">{{ idx + 1 }}</td>
               <td><strong>{{ r.region || '—' }}</strong></td>
               <td><strong>{{ r.dealer || '—' }}</strong></td>
@@ -846,7 +853,6 @@ function exportCsv() {
               <td>{{ r.sales_type || 'RT' }}</td>
               <td style="text-align:left;white-space:nowrap">{{ r.district || '—' }}</td>
               <td style="text-align:left;white-space:nowrap">{{ r.commune || '—' }}</td>
-              <td style="text-align:left;white-space:nowrap">{{ r.village || '—' }}</td>
               <td class="rd-group-border" style="font-weight:700;color:#008445">{{ fmtQty(r.purchase_outlet) }}</td>
               <td v-for="(prod, pi) in perfProducts" :key="prod" :class="{ 'rd-group-border': pi === 0 }">
                 <span class="rd-bar-val" :class="{ zero: !(r.products?.[prod] || 0) }">{{ fmtQty(r.products?.[prod] || 0) }}</span>
@@ -855,7 +861,7 @@ function exportCsv() {
             </tr>
             <tr class="rd-total-row">
               <td class="sticky-col-1">Grand Total</td>
-              <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
+              <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
               <td class="rd-group-border">{{ fmtQty(countOutletsTotalRow.purchase_outlet) }}</td>
               <td v-for="(prod, pi) in perfProducts" :key="prod" :class="{ 'rd-group-border': pi === 0 }">{{ fmtQty(countOutletsTotalRow.products?.[prod] || 0) }}</td>
               <td class="rd-group-border">{{ fmtQty(countOutletsTotalRow.total) }}</td>
@@ -871,7 +877,7 @@ function exportCsv() {
         <div class="rd-card-title">
           <h2>Daily Report By Commune</h2>
           <div class="rd-card-meta">
-            <span>Showing {{ filteredByCommune.length }} communes</span>
+            <span>Communes: {{ num(uniqueCommunesCount) }} / 1,651 in Cambodia ({{ filteredByCommune.length }} rows)</span>
             <span>Date: {{ fromDate === toDate ? fromDate : `${fromDate} to ${toDate}` }}</span>
           </div>
         </div>
@@ -909,7 +915,7 @@ function exportCsv() {
             </tr>
             <tr class="rd-total-row">
               <td class="sticky-col-1">Grand Total</td>
-              <td></td><td></td><td></td><td></td><td></td><td></td>
+              <td></td><td></td><td></td><td></td><td style="white-space:nowrap">{{ num(uniqueCommunesCount) }} / 1,651</td><td></td>
               <td class="rd-group-border">{{ fmtQty(byCommuneTotalRow.purchase_outlet) }}</td>
               <td v-for="(prod, pi) in perfProducts" :key="prod" :class="{ 'rd-group-border': pi === 0 }">{{ fmtQty(byCommuneTotalRow.products?.[prod] || 0) }}</td>
               <td class="rd-group-border">{{ fmtQty(byCommuneTotalRow.total) }}</td>

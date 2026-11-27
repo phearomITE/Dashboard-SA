@@ -239,8 +239,8 @@ def product_report_data(db, from_date: date | None = None, to_date: date | None 
         total_cartons = sum(qty_map.values())
         if total_cartons <= 0:
             continue
-        # Business rule: 1 carton at an outlet = 1 / 2 = 0.5 Purchase Outlet; >= 2 cartons = 1.0 Purchase Outlet
-        purchase_outlet = min(1.0, total_cartons / 2.0)
+        # Business rule: Purchase Outlet = total_cartons / 2 (1 carton = 0.5, 2 cartons = 1, 4 cartons = 2)
+        purchase_outlet = total_cartons / 2.0
 
         details = report_details(rep.caption)
         roster_info = roster_by_tid.get(tid, {})
@@ -250,11 +250,10 @@ def product_report_data(db, from_date: date | None = None, to_date: date | None 
         sa_name = roster_info.get("name") or (rep.name or "").strip() or str(tid)
         sa_id = roster_info.get("employee_id") or (details.get("id") or details.get("employee id") or "").strip()
         sales_type = _normalize_sales_type(details.get("outlet type"))
-        village = (details.get("location") or "").strip()
         prov, dist, comm = _resolve_geo(tid, day_iso, ts, rep.reply_lat, rep.reply_lon)
 
         # Table 1 bucket: Daily Report Count Outlet
-        o_key = (reg, dlr, tid, sa_name, sa_id, day_iso, sales_type, dist, comm, village)
+        o_key = (reg, dlr, tid, sa_name, sa_id, day_iso, sales_type, dist, comm)
         ob = outlet_buckets.get(o_key)
         if ob is None:
             ob = {
@@ -268,7 +267,6 @@ def product_report_data(db, from_date: date | None = None, to_date: date | None 
                 "province": prov,
                 "district": dist,
                 "commune": comm,
-                "village": village,
                 "purchase_outlet": 0.0,
                 "products": {p: 0 for p in PERFORMANCE_PRODUCTS},
                 "total": 0,
@@ -347,6 +345,7 @@ def product_report_data(db, from_date: date | None = None, to_date: date | None 
         "now": now.isoformat(),
         "from_date": start_day.isoformat(),
         "to_date": end_day.isoformat(),
+        "total_communes_cambodia": 1651,
         "products": list(PERFORMANCE_PRODUCTS),
         "count_outlets": count_outlets,
         "count_outlets_total": _sum_total(count_outlets),
@@ -380,10 +379,10 @@ def build_product_report_workbook(data: dict) -> bytes:
 
     date_text = data["from_date"] if data["from_date"] == data["to_date"] else f"{data['from_date']} to {data['to_date']}"
 
-    def _write_sheet(ws, title: str, lead_headers: list[str], rows: list[dict], total_row: dict, lead_fn, left_cols: set[int]):
+    def _write_sheet(ws, title: str, lead_headers: list[str], rows: list[dict], total_row: dict, lead_fn, left_cols: set[int], subtitle_extra: str = "", total_commune_label: str = ""):
         ws.views.sheetView[0].showGridLines = True
         ws["A1"] = title
-        ws["A2"] = f"Date: {date_text}"
+        ws["A2"] = f"Date: {date_text}" + (f"  |  {subtitle_extra}" if subtitle_extra else "")
         ws["A1"].font = title_font
         ws["A2"].font = dark_bold
 
@@ -439,6 +438,8 @@ def build_product_report_workbook(data: dict) -> bytes:
 
         ws.row_dimensions[cur].height = 22
         tot_lead = ["Grand Total", *["" for _ in range(lead_count - 1)]]
+        if total_commune_label and lead_count >= 6:
+            tot_lead[5] = total_commune_label
         tot_vals = [*tot_lead, total_row["purchase_outlet"], *[total_row["products"].get(p, 0) for p in products], total_row["total"]]
         for c_idx, val in enumerate(tot_vals, start=1):
             cell = ws.cell(cur, c_idx, val)
@@ -462,15 +463,17 @@ def build_product_report_workbook(data: dict) -> bytes:
     _write_sheet(
         ws_outlet,
         "Daily Report Count Outlet",
-        ["No", "Region", "Dealer", "SA TELEGRAM ID", "SA Name", "SA ID", "Selling Date", "Sales Type", "District", "Commune", "Village"],
+        ["No", "Region", "Dealer", "SA TELEGRAM ID", "SA Name", "SA ID", "Selling Date", "Sales Type", "District", "Commune"],
         data["count_outlets"],
         data["count_outlets_total"],
         lambda r: [
             r["no"], r["region"], r["dealer"], r["telegram_id"], r["sa_name"], r["sa_id"],
-            r["selling_date"], r["sales_type"], r["district"], r["commune"], r["village"],
+            r["selling_date"], r["sales_type"], r["district"], r["commune"],
         ],
-        {5, 9, 10, 11},
+        {5, 9, 10},
+        subtitle_extra="Purchase Outlet = Cartons / 2",
     )
+    unique_communes = len({(r["province"], r["district"], r["commune"]) for r in data["by_commune"] if r.get("commune")})
     _write_sheet(
         ws_commune,
         "Daily Report By Commune",
@@ -481,6 +484,8 @@ def build_product_report_workbook(data: dict) -> bytes:
             r["no"], r["region"], r["dealer"], r["province"], r["district"], r["commune"], r["selling_date"],
         ],
         {4, 5, 6},
+        subtitle_extra=f"Communes: {unique_communes} / 1,651 in Cambodia",
+        total_commune_label=f"{unique_communes} / 1,651",
     )
 
     buf = BytesIO()
