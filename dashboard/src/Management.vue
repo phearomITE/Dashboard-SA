@@ -184,7 +184,7 @@ async function submitUploadMaster(){
       <select v-if="page==='roster'" v-model="controller" class="control" aria-label="Controller filter"><option>All controllers</option><option v-for="name in [...new Set(rows.map(x=>x.controller).filter(Boolean))].sort()" :key="name">{{name}}</option></select>
       <select v-if="page!=='controllers'" v-model="status" class="control" aria-label="Status filter"><option>All statuses</option><option>Enabled</option><option>Disabled</option></select>
       <button v-if="page==='roster'" class="btn" @click="openUploadMaster"><Upload :size="15"/>Upload Master SA</button>
-      <button v-if="page==='roster'" class="btn" @click="exportRosterCsv"><Download :size="15"/>Export SA roster</button>
+      <button v-if="page==='roster'" class="btn" @click="exportRosterCsv"><Download :size="15"/>Export Master SA</button>
       <span class="record-count">{{num(filtered.length)}} {{labels[page]}}</span></div>
     <div class="table-scroll"><table :class="{'roster-table':page==='roster'}"><thead><tr><th v-for="c in columns[page]" :key="c">{{c}}</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
       <tr v-for="r in visible" :key="r.id||r.scope+'-'+r.telegram_id">
@@ -203,7 +203,7 @@ async function submitUploadMaster(){
       <div v-if="filtered.length" class="pagination"><span>Page {{currentPage}} of {{pages}}</span><button class="icon" aria-label="Previous page" :disabled="currentPage<=1" @click="currentPage--"><ChevronLeft/></button><button class="icon" aria-label="Next page" :disabled="currentPage>=pages" @click="currentPage++"><ChevronRight/></button></div>
   </section>
   <Teleport v-if="uploadOpen" to="body"><div class="dialog-overlay" @click.self="!uploadBusy&&(uploadOpen=false)"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="upload-master-title">
-    <div class="dialog-head"><div><span class="dialog-context">SA Roster</span><h2 id="upload-master-title">Upload Master SA</h2></div><button class="icon" aria-label="Close upload" :disabled="uploadBusy" @click="uploadOpen=false"><X :size="18"/></button></div>
+    <div class="dialog-head"><div><span class="dialog-context">Master SA</span><h2 id="upload-master-title">Upload Master SA</h2></div><button class="icon" aria-label="Close upload" :disabled="uploadBusy" @click="uploadOpen=false"><X :size="18"/></button></div>
     <form @submit.prevent="submitUploadMaster">
       <div class="dialog-copy">Upload an Excel (<code>.xlsx</code>) or CSV (<code>.csv</code>) file with columns: <strong>Telegram ID, Employee ID, SA Name, Username, Region, Dealer, Position, Working Time, Group, Controller</strong>.</div>
       <button type="button" class="text-link" style="display:inline-flex;align-items:center;gap:6px;margin:12px 0" @click="downloadMasterTemplate"><Download :size="14"/>Download CSV template</button>

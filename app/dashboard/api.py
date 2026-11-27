@@ -18,6 +18,7 @@ from app.data.controllers import CONTROLLERS_BY_REGION, GLOBAL_MANAGEMENT_USER_I
 from app.data.sa_members import normalize_group
 from app.database.models import ControllerGroupAssignment, MissingSalePhotoAlert, MonitoringPreferences, PinHistory, Product, RegionalController, SAAlertExclusion, SAList, SAUser, TelegramGroup
 from app.dashboard.daily_report import build_daily_report_workbook, daily_report_data
+from app.dashboard.product_report import build_product_report_workbook, product_report_data
 from app.dashboard.queries import activity, analytics, missing_report, snapshot
 from app.dashboard.dealer_import import import_dealers
 from app.dashboard.roster_import import import_master_sa
@@ -503,6 +504,31 @@ def create_api(access, sessions, bot=None, *, preview=False, auth_required=True,
         data = cached_endpoint(("report-daily", str(f), str(t)), 30, lambda db: daily_report_data(db, f, t))
         content = build_daily_report_workbook(data)
         filename = f"daily-sales-report-{f.isoformat()}-to-{t.isoformat()}.xlsx"
+        return Response(
+            content=content,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @app.get("/api/report-daily/products")
+    def report_daily_products(from_date: date | None = None, to_date: date | None = None):
+        today = local_now().date()
+        f = from_date or to_date or today
+        t = to_date or from_date or today
+        if t < f or (t - f).days > 366:
+            raise HTTPException(422, "Choose a valid date range of up to 367 days.")
+        return cached_endpoint(("report-daily-products", str(f), str(t)), 30, lambda db: product_report_data(db, f, t))
+
+    @app.get("/api/report-daily/products/export")
+    def report_daily_products_export(from_date: date | None = None, to_date: date | None = None):
+        today = local_now().date()
+        f = from_date or to_date or today
+        t = to_date or from_date or today
+        if t < f or (t - f).days > 366:
+            raise HTTPException(422, "Choose a valid date range of up to 367 days.")
+        data = cached_endpoint(("report-daily-products", str(f), str(t)), 30, lambda db: product_report_data(db, f, t))
+        content = build_product_report_workbook(data)
+        filename = f"performance-product-{f.isoformat()}-to-{t.isoformat()}.xlsx"
         return Response(
             content=content,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

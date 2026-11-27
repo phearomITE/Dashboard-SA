@@ -11,9 +11,12 @@ const toDate = ref(today.value)
 const regionFilter = ref('')
 const dealerFilter = ref('')
 const search = ref('')
+const subPage = ref('outlet') // 'outlet' = Performance Outlet | 'product' = Performance Product
 const viewMode = ref('all')
+const productViewMode = ref('all') // 'all' | 'outlet' | 'commune'
 
 const payload = ref(null)
+const productPayload = ref(null)
 const loading = ref(false)
 const error = ref('')
 
@@ -21,6 +24,83 @@ const skus = computed(() => payload.value?.skus || [])
 const allRegions = computed(() => payload.value?.regions || [])
 const allDealers = computed(() => payload.value?.dealers || [])
 const allIndividuals = computed(() => payload.value?.individuals || [])
+
+const perfProducts = computed(() => productPayload.value?.products || [])
+const allCountOutlets = computed(() => productPayload.value?.count_outlets || [])
+const allByCommune = computed(() => productPayload.value?.by_commune || [])
+
+const filteredCountOutlets = computed(() => {
+  const term = search.value.trim().toLowerCase()
+  return allCountOutlets.value.filter(r => {
+    if (regionFilter.value && r.region !== regionFilter.value) return false
+    if (dealerFilter.value && r.dealer !== dealerFilter.value) return false
+    if (
+      term &&
+      !`${r.region} ${r.dealer} ${r.telegram_id} ${r.sa_name} ${r.sa_id} ${r.sales_type} ${r.district} ${r.commune} ${r.village}`
+        .toLowerCase()
+        .includes(term)
+    ) {
+      return false
+    }
+    return true
+  })
+})
+
+const filteredByCommune = computed(() => {
+  const term = search.value.trim().toLowerCase()
+  return allByCommune.value.filter(r => {
+    if (regionFilter.value && r.region !== regionFilter.value) return false
+    if (dealerFilter.value && r.dealer !== dealerFilter.value) return false
+    if (
+      term &&
+      !`${r.region} ${r.dealer} ${r.province} ${r.district} ${r.commune} ${r.selling_date}`
+        .toLowerCase()
+        .includes(term)
+    ) {
+      return false
+    }
+    return true
+  })
+})
+
+function summarizeProductRows(rows) {
+  const prods = Object.fromEntries(perfProducts.value.map(p => [p, 0]))
+  let po = 0
+  let tot = 0
+  for (const r of rows) {
+    po += Number(r.purchase_outlet || 0)
+    tot += Number(r.total || 0)
+    for (const p of perfProducts.value) {
+      prods[p] += Number(r.products?.[p] || 0)
+    }
+  }
+  const clean = v => {
+    const rounded = Math.round(v * 100) / 100
+    return Number.isInteger(rounded) ? rounded : rounded
+  }
+  for (const p of perfProducts.value) prods[p] = clean(prods[p])
+  return { purchase_outlet: clean(po), total: clean(tot), products: prods }
+}
+
+const countOutletsTotalRow = computed(() => {
+  if (!regionFilter.value && !dealerFilter.value && !search.value.trim() && productPayload.value?.count_outlets_total) {
+    return productPayload.value.count_outlets_total
+  }
+  return summarizeProductRows(filteredCountOutlets.value)
+})
+
+const byCommuneTotalRow = computed(() => {
+  if (!regionFilter.value && !dealerFilter.value && !search.value.trim() && productPayload.value?.by_commune_total) {
+    return productPayload.value.by_commune_total
+  }
+  return summarizeProductRows(filteredByCommune.value)
+})
+
+function fmtQty(v) {
+  const n = Number(v || 0)
+  if (!n) return '0'
+  return Number.isInteger(n) ? num(n) : n.toFixed(1).replace(/\.0$/, '')
+}
 
 const dealerOptions = computed(() => {
   const list = allDealers.value
@@ -210,23 +290,40 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const data = await request('report-daily?' + new URLSearchParams({ from_date: f, to_date: t }))
-    if (run !== serial) return
-    const current = data.now.slice(0, 10)
-    const followToday = f === today.value && t === today.value
-    today.value = current
-    if (followToday && t !== current) {
-      fromDate.value = current
-      toDate.value = current
-      return
+    const qs = new URLSearchParams({ from_date: f, to_date: t })
+    if (subPage.value === 'product') {
+      const [outletRes, prodRes] = await Promise.all([
+        payload.value && payload.value.from_date === f && payload.value.to_date === t
+          ? Promise.resolve(payload.value)
+          : request('report-daily?' + qs),
+        request('report-daily/products?' + qs),
+      ])
+      if (run !== serial) return
+      payload.value = outletRes
+      productPayload.value = prodRes
+    } else {
+      const data = await request('report-daily?' + qs)
+      if (run !== serial) return
+      const current = data.now.slice(0, 10)
+      const followToday = f === today.value && t === today.value
+      today.value = current
+      if (followToday && t !== current) {
+        fromDate.value = current
+        toDate.value = current
+        return
+      }
+      payload.value = data
     }
-    payload.value = data
   } catch (e) {
     if (run === serial) error.value = e.message || 'Failed to load daily report.'
   } finally {
     if (run === serial) loading.value = false
   }
 }
+
+watch(subPage, () => {
+  load()
+})
 
 watch([fromDate, toDate], () => {
   if (fromDate.value && toDate.value && fromDate.value > toDate.value) {
@@ -255,11 +352,46 @@ onUnmounted(() => {
 
 function exportExcel() {
   const qs = new URLSearchParams({ from_date: fromDate.value, to_date: toDate.value }).toString()
+  if (subPage.value === 'product') {
+    window.open(`/api/report-daily/products/export?${qs}`, '_blank')
+    return
+  }
   window.open(`/api/report-daily/export?${qs}`, '_blank')
 }
 
 function exportCsv() {
   const dateText = fromDate.value === toDate.value ? fromDate.value : `${fromDate.value} to ${toDate.value}`
+  if (subPage.value === 'product') {
+    const prods = perfProducts.value
+    const lines = [
+      ['Daily Report Count Outlet'],
+      [`Date: ${dateText}`],
+      ['No', 'Region', 'Dealer', 'SA TELEGRAM ID', 'SA Name', 'SA ID', 'Selling Date', 'Sales Type', 'District', 'Commune', 'Village', 'Purchase Outlet', ...prods, 'Total'],
+      ...filteredCountOutlets.value.map((r, i) => [
+        i + 1, r.region, r.dealer, r.telegram_id, r.sa_name, r.sa_id, r.selling_date, r.sales_type,
+        r.district, r.commune, r.village, r.purchase_outlet,
+        ...prods.map(p => r.products?.[p] || 0), r.total,
+      ]),
+      ['Grand Total', '', '', '', '', '', '', '', '', '', '', countOutletsTotalRow.value.purchase_outlet, ...prods.map(p => countOutletsTotalRow.value.products?.[p] || 0), countOutletsTotalRow.value.total],
+      [],
+      ['Daily Report By Commune'],
+      [`Date: ${dateText}`],
+      ['No', 'Region', 'Dealer', 'Province', 'District', 'Commune', 'Selling Date', 'Purchase Outlet', ...prods, 'Total'],
+      ...filteredByCommune.value.map((r, i) => [
+        i + 1, r.region, r.dealer, r.province, r.district, r.commune, r.selling_date, r.purchase_outlet,
+        ...prods.map(p => r.products?.[p] || 0), r.total,
+      ]),
+      ['Grand Total', '', '', '', '', '', '', byCommuneTotalRow.value.purchase_outlet, ...prods.map(p => byCommuneTotalRow.value.products?.[p] || 0), byCommuneTotalRow.value.total],
+    ]
+    const csv = '\uFEFF' + lines.map(row => row.map(v => '"' + String(v ?? '').replaceAll('"', '""') + '"').join(',')).join('\r\n')
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `performance-product-${fromDate.value}-to-${toDate.value}.csv`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    return
+  }
   const header = ['REGION', 'DEALER', 'Total All SA', 'SA', 'SA WS', 'Commando', 'SA Leader', 'AL', 'Active', 'District', 'Commune', '# Outlets Visit Based on Report', 'Average # of Outlets Visit', ...skus.value]
   const toRow = (r, withDealer) => [
     r.region,
@@ -309,6 +441,12 @@ function exportCsv() {
 
 <template>
   <section class="report-daily-section">
+    <!-- Top-Level 2 Sub-Page Switcher -->
+    <div class="rd-subpage-bar" role="tablist" aria-label="Report Daily sub-pages" style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
+      <button type="button" class="btn" :class="{ primary: subPage === 'outlet' }" @click="subPage = 'outlet'">Performance Outlet</button>
+      <button type="button" class="btn" :class="{ primary: subPage === 'product' }" @click="subPage = 'product'">Performance Product</button>
+    </div>
+
     <div class="rd-filter-panel panel">
       <div class="rd-filter-row">
         <label class="rd-field">From Date
@@ -337,11 +475,16 @@ function exportCsv() {
         </label>
 
         <div class="rd-actions">
-          <div class="rd-tabs" role="tablist" aria-label="Report view">
+          <div v-if="subPage === 'outlet'" class="rd-tabs" role="tablist" aria-label="Report view">
             <button type="button" :class="{ active: viewMode === 'all' }" @click="viewMode = 'all'">All</button>
             <button type="button" :class="{ active: viewMode === 'region' }" @click="viewMode = 'region'">By Region</button>
             <button type="button" :class="{ active: viewMode === 'dealer' }" @click="viewMode = 'dealer'">By Dealer</button>
             <button type="button" :class="{ active: viewMode === 'individual' }" @click="viewMode = 'individual'">By Individual SA</button>
+          </div>
+          <div v-else class="rd-tabs" role="tablist" aria-label="Product report view">
+            <button type="button" :class="{ active: productViewMode === 'all' }" @click="productViewMode = 'all'">All</button>
+            <button type="button" :class="{ active: productViewMode === 'outlet' }" @click="productViewMode = 'outlet'">Count Outlet</button>
+            <button type="button" :class="{ active: productViewMode === 'commune' }" @click="productViewMode = 'commune'">By Commune</button>
           </div>
           <span v-if="fromDate === today && toDate === today" class="map-live"><i />Live · 30s</span>
           <span v-else class="map-historical">Historical</span>
@@ -390,7 +533,7 @@ function exportCsv() {
     <div v-if="error" class="error-banner" role="alert">{{ error }} <button @click="load()">Retry</button></div>
 
     <!-- Table 1: Daily Sales Report (By Region) -->
-    <section v-if="viewMode === 'all' || viewMode === 'region'" class="panel rd-card">
+    <section v-if="subPage === 'outlet' && (viewMode === 'all' || viewMode === 'region')" class="panel rd-card">
       <div class="rd-card-head">
         <div class="rd-card-title">
           <h2>Daily Sales Report</h2>
@@ -479,7 +622,7 @@ function exportCsv() {
     </section>
 
     <!-- Table 2: Daily Sales Report by Dealer -->
-    <section v-if="viewMode === 'all' || viewMode === 'dealer'" class="panel rd-card">
+    <section v-if="subPage === 'outlet' && (viewMode === 'all' || viewMode === 'dealer')" class="panel rd-card">
       <div class="rd-card-head">
         <div class="rd-card-title">
           <h2>Daily Sales Report by Dealer</h2>
@@ -570,7 +713,7 @@ function exportCsv() {
     </section>
 
     <!-- Table 3: Performance By Individual SA (ALL) -->
-    <section v-if="viewMode === 'all' || viewMode === 'individual'" class="panel rd-card">
+    <section v-if="subPage === 'outlet' && (viewMode === 'all' || viewMode === 'individual')" class="panel rd-card">
       <div class="rd-card-head">
         <div class="rd-card-title">
           <h2>Performance By Individual SA (ALL)</h2>
@@ -653,6 +796,123 @@ function exportCsv() {
               <td class="rd-group-border">{{ num(individualTotalRow.outlets_visit) }}</td>
               <td>{{ num(individualTotalRow.total_sku) }}</td>
               <td v-for="(sku, si) in skus" :key="sku" :class="{ 'rd-group-border': si === 0 }">{{ num(individualTotalRow.skus?.[sku] || 0) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SUB-PAGE 2: PERFORMANCE PRODUCT -->
+    <!-- Product Table 1: Daily Report Count Outlet -->
+    <section v-if="subPage === 'product' && (productViewMode === 'all' || productViewMode === 'outlet')" class="panel rd-card">
+      <div class="rd-card-head">
+        <div class="rd-card-title">
+          <h2>Daily Report Count Outlet</h2>
+          <div class="rd-card-meta">
+            <span>Showing {{ filteredCountOutlets.length }} rows · 1 Carton = 0.5 Outlet · ≥2 Cartons = 1 Outlet</span>
+            <span>Date: {{ fromDate === toDate ? fromDate : `${fromDate} to ${toDate}` }}</span>
+          </div>
+        </div>
+      </div>
+      <div class="rd-table-wrap">
+        <table class="rd-table">
+          <thead>
+            <tr class="rd-h1">
+              <th class="sticky-col-1">No</th>
+              <th>Region</th>
+              <th>Dealer</th>
+              <th>SA TELEGRAM ID</th>
+              <th>SA Name</th>
+              <th>SA ID</th>
+              <th>Selling Date</th>
+              <th>Sales Type</th>
+              <th>District</th>
+              <th>Commune</th>
+              <th>Village</th>
+              <th class="rd-group-border">Purchase Outlet</th>
+              <th v-for="(prod, pi) in perfProducts" :key="prod" class="sku-col" :class="{ 'rd-group-border': pi === 0 }">{{ prod }}</th>
+              <th class="rd-group-border">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(r, idx) in filteredCountOutlets" :key="`${r.telegram_id}-${r.selling_date}-${r.sales_type}-${r.district}-${r.commune}-${r.village}-${idx}`">
+              <td class="sticky-col-1">{{ idx + 1 }}</td>
+              <td><strong>{{ r.region || '—' }}</strong></td>
+              <td><strong>{{ r.dealer || '—' }}</strong></td>
+              <td>{{ r.telegram_id || '—' }}</td>
+              <td style="text-align:left;white-space:nowrap;font-weight:600">{{ r.sa_name }}</td>
+              <td>{{ r.sa_id || '—' }}</td>
+              <td style="white-space:nowrap">{{ r.selling_date }}</td>
+              <td>{{ r.sales_type || 'RT' }}</td>
+              <td style="text-align:left;white-space:nowrap">{{ r.district || '—' }}</td>
+              <td style="text-align:left;white-space:nowrap">{{ r.commune || '—' }}</td>
+              <td style="text-align:left;white-space:nowrap">{{ r.village || '—' }}</td>
+              <td class="rd-group-border" style="font-weight:700;color:#008445">{{ fmtQty(r.purchase_outlet) }}</td>
+              <td v-for="(prod, pi) in perfProducts" :key="prod" :class="{ 'rd-group-border': pi === 0 }">
+                <span class="rd-bar-val" :class="{ zero: !(r.products?.[prod] || 0) }">{{ fmtQty(r.products?.[prod] || 0) }}</span>
+              </td>
+              <td class="rd-group-border" style="font-weight:700">{{ fmtQty(r.total) }}</td>
+            </tr>
+            <tr class="rd-total-row">
+              <td class="sticky-col-1">Grand Total</td>
+              <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
+              <td class="rd-group-border">{{ fmtQty(countOutletsTotalRow.purchase_outlet) }}</td>
+              <td v-for="(prod, pi) in perfProducts" :key="prod" :class="{ 'rd-group-border': pi === 0 }">{{ fmtQty(countOutletsTotalRow.products?.[prod] || 0) }}</td>
+              <td class="rd-group-border">{{ fmtQty(countOutletsTotalRow.total) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Product Table 2: Daily Report By Commune -->
+    <section v-if="subPage === 'product' && (productViewMode === 'all' || productViewMode === 'commune')" class="panel rd-card">
+      <div class="rd-card-head">
+        <div class="rd-card-title">
+          <h2>Daily Report By Commune</h2>
+          <div class="rd-card-meta">
+            <span>Showing {{ filteredByCommune.length }} communes</span>
+            <span>Date: {{ fromDate === toDate ? fromDate : `${fromDate} to ${toDate}` }}</span>
+          </div>
+        </div>
+      </div>
+      <div class="rd-table-wrap">
+        <table class="rd-table">
+          <thead>
+            <tr class="rd-h1">
+              <th class="sticky-col-1">No</th>
+              <th>Region</th>
+              <th>Dealer</th>
+              <th>Province</th>
+              <th>District</th>
+              <th>Commune</th>
+              <th>Selling Date</th>
+              <th class="rd-group-border">Purchase Outlet</th>
+              <th v-for="(prod, pi) in perfProducts" :key="prod" class="sku-col" :class="{ 'rd-group-border': pi === 0 }">{{ prod }}</th>
+              <th class="rd-group-border">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(r, idx) in filteredByCommune" :key="`${r.region}-${r.dealer}-${r.province}-${r.district}-${r.commune}-${r.selling_date}-${idx}`">
+              <td class="sticky-col-1">{{ idx + 1 }}</td>
+              <td><strong>{{ r.region || '—' }}</strong></td>
+              <td><strong>{{ r.dealer || '—' }}</strong></td>
+              <td style="text-align:left;white-space:nowrap">{{ r.province || '—' }}</td>
+              <td style="text-align:left;white-space:nowrap">{{ r.district || '—' }}</td>
+              <td style="text-align:left;white-space:nowrap">{{ r.commune || '—' }}</td>
+              <td style="white-space:nowrap">{{ r.selling_date }}</td>
+              <td class="rd-group-border" style="font-weight:700;color:#008445">{{ fmtQty(r.purchase_outlet) }}</td>
+              <td v-for="(prod, pi) in perfProducts" :key="prod" :class="{ 'rd-group-border': pi === 0 }">
+                <span class="rd-bar-val" :class="{ zero: !(r.products?.[prod] || 0) }">{{ fmtQty(r.products?.[prod] || 0) }}</span>
+              </td>
+              <td class="rd-group-border" style="font-weight:700">{{ fmtQty(r.total) }}</td>
+            </tr>
+            <tr class="rd-total-row">
+              <td class="sticky-col-1">Grand Total</td>
+              <td></td><td></td><td></td><td></td><td></td><td></td>
+              <td class="rd-group-border">{{ fmtQty(byCommuneTotalRow.purchase_outlet) }}</td>
+              <td v-for="(prod, pi) in perfProducts" :key="prod" :class="{ 'rd-group-border': pi === 0 }">{{ fmtQty(byCommuneTotalRow.products?.[prod] || 0) }}</td>
+              <td class="rd-group-border">{{ fmtQty(byCommuneTotalRow.total) }}</td>
             </tr>
           </tbody>
         </table>

@@ -15,7 +15,7 @@ const ReportDaily = defineAsyncComponent(() => import('./ReportDaily.vue'))
 
 const { s, start, refresh, signIn, signOut, download, notify } = useWorkspace()
 const nav = [
-  ['Workspace', [['overview','Overview',LayoutDashboard],['live-map','Live Map',MapPinned],['missing-report','Miss Report',ListChecks],['report-daily','Report Daily',FileSpreadsheet],['roster','SA roster',Users],['annual-leave','Annual Leave',CalendarDays]]],
+  ['Workspace', [['overview','Overview',LayoutDashboard],['live-map','Live Map',MapPinned],['missing-report','Miss Report',ListChecks],['report-daily','Report Daily',FileSpreadsheet],['roster','Master SA',Users],['annual-leave','Annual Leave',CalendarDays]]],
   ['Management', [['controllers','Controllers',ShieldCheck],['settings','Settings',SlidersHorizontal]]],
 ]
 const names = Object.fromEntries(nav.flatMap(([,items]) => items.map(([k,n]) => [k,n])))
@@ -114,7 +114,7 @@ async function applyDateRange() {
             <label class="date-pill"><span>From Date</span><input type="date" v-model="s.fromDate" :max="s.toDate||s.data.now.slice(0,10)" @change="applyDateRange"></label>
             <label class="date-pill"><span>To Date</span><input type="date" v-model="s.toDate" :min="s.fromDate" :max="s.data.now.slice(0,10)" @change="applyDateRange"></label>
           </div>
-            <button v-if="['overview','activity','roster'].includes(page)" class="btn" :class="{primary:page!=='roster'}" @click="page==='roster'?download('roster',s.data.now.slice(0,10),'all'):(s.form={type:'export',kind:'missing'})"><ArrowDownToLine :size="16"/>Export<span class="wide-only"> {{page==='roster'?'SA roster':'report'}}</span></button>
+            <button v-if="['overview','activity','roster'].includes(page)" class="btn" :class="{primary:page!=='roster'}" @click="page==='roster'?download('roster',s.data.now.slice(0,10),'all'):(s.form={type:'export',kind:'missing'})"><ArrowDownToLine :size="16"/>Export<span class="wide-only"> {{page==='roster'?'Master SA':'report'}}</span></button>
             <button v-if="['roster','controllers','groups'].includes(page)" class="primary" @click="s.form={type:({roster:'member',controllers:'controller',groups:'group'})[page]}"><span class="plus">+</span>{{({roster:'Add member',controllers:'Assign controller',groups:'Register group'})[page]}}</button></div>
         </div>
         <div v-if="s.error" class="error-banner" role="alert">{{s.error}}<button @click="refresh">Retry</button></div>
