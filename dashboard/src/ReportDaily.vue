@@ -20,6 +20,7 @@ const error = ref('')
 const skus = computed(() => payload.value?.skus || [])
 const allRegions = computed(() => payload.value?.regions || [])
 const allDealers = computed(() => payload.value?.dealers || [])
+const allIndividuals = computed(() => payload.value?.individuals || [])
 
 const dealerOptions = computed(() => {
   const list = allDealers.value
@@ -49,6 +50,23 @@ const filteredDealers = computed(() => {
     if (regionFilter.value && r.region !== regionFilter.value) return false
     if (dealerFilter.value && r.dealer !== dealerFilter.value) return false
     if (term && !`${r.region} ${r.dealer}`.toLowerCase().includes(term)) return false
+    return true
+  })
+})
+
+const filteredIndividuals = computed(() => {
+  const term = search.value.trim().toLowerCase()
+  return allIndividuals.value.filter(r => {
+    if (regionFilter.value && r.region !== regionFilter.value) return false
+    if (dealerFilter.value && r.dealer !== dealerFilter.value) return false
+    if (
+      term &&
+      !`${r.region} ${r.dealer} ${r.employee_id} ${r.name} ${r.position} ${r.status} ${r.telegram_id}`
+        .toLowerCase()
+        .includes(term)
+    ) {
+      return false
+    }
     return true
   })
 })
@@ -106,6 +124,26 @@ const dealerTotalRow = computed(() => {
   return summarize(filteredDealers.value, 'Grand Total')
 })
 
+const individualTotalRow = computed(() => {
+  if (!regionFilter.value && !dealerFilter.value && !search.value.trim() && payload.value?.individuals_total) {
+    return payload.value.individuals_total
+  }
+  const rows = filteredIndividuals.value
+  const out = {
+    name: `${rows.length} SA`,
+    status: `${rows.filter(r => r.status === 'Active').length} Active`,
+    district: rows.reduce((a, r) => a + (r.district || 0), 0),
+    commune: rows.reduce((a, r) => a + (r.commune || 0), 0),
+    outlets_visit: rows.reduce((a, r) => a + (r.outlets_visit || 0), 0),
+    total_sku: rows.reduce((a, r) => a + (r.total_sku || 0), 0),
+    skus: Object.fromEntries(skus.value.map(k => [k, 0])),
+  }
+  for (const r of rows) {
+    for (const k of skus.value) out.skus[k] += r.skus?.[k] || 0
+  }
+  return out
+})
+
 const kpiSource = computed(() => (dealerFilter.value ? dealerTotalRow.value : regionTotalRow.value))
 const totalTeam = computed(() => {
   const t = kpiSource.value
@@ -134,6 +172,18 @@ function computeMaxes(rows) {
 
 const regionMaxes = computed(() => computeMaxes(filteredRegions.value))
 const dealerMaxes = computed(() => computeMaxes(filteredDealers.value))
+const individualMaxes = computed(() => {
+  const rows = filteredIndividuals.value
+  const maxes = {
+    district: Math.max(1, ...rows.map(r => Number(r.district || 0))),
+    commune: Math.max(1, ...rows.map(r => Number(r.commune || 0))),
+    outlets_visit: Math.max(1, ...rows.map(r => Number(r.outlets_visit || 0))),
+    total_sku: Math.max(1, ...rows.map(r => Number(r.total_sku || 0))),
+  }
+  const skuMax = Math.max(1, ...rows.flatMap(r => skus.value.map(k => Number(r.skus?.[k] || 0))))
+  for (const k of skus.value) maxes['sku:' + k] = skuMax
+  return maxes
+})
 
 function barWidth(value, maxVal) {
   const n = Number(value || 0)
@@ -232,6 +282,20 @@ function exportCsv() {
     header,
     ...filteredDealers.value.map(r => toRow(r, true)),
     toRow(dealerTotalRow.value, true),
+    [],
+    ['Performance By Individual SA (ALL)'],
+    ['REGION', 'DEALER', 'EMP ID', 'SA NAME', 'POSITION', 'STATUS', 'District', 'Commune', '# Outlets Visit', 'Total SKU', ...skus.value],
+    ...filteredIndividuals.value.map(r => [
+      r.region, r.dealer, r.employee_id || '', r.name, r.position, r.status,
+      r.district, r.commune, r.outlets_visit, r.total_sku,
+      ...skus.value.map(k => r.skus?.[k] || 0),
+    ]),
+    [
+      'Grand Total', '', '', individualTotalRow.value.name, '', individualTotalRow.value.status,
+      individualTotalRow.value.district, individualTotalRow.value.commune,
+      individualTotalRow.value.outlets_visit, individualTotalRow.value.total_sku,
+      ...skus.value.map(k => individualTotalRow.value.skus?.[k] || 0),
+    ],
   ]
   const csv = '\uFEFF' + lines.map(row => row.map(v => '"' + String(v ?? '').replaceAll('"', '""') + '"').join(',')).join('\r\n')
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
@@ -268,7 +332,7 @@ function exportCsv() {
         <label class="rd-field">Search
           <span class="rd-search-wrap">
             <Search :size="14" />
-            <input type="search" v-model="search" placeholder="Region or dealer...">
+            <input type="search" v-model="search" placeholder="Region, dealer, or SA name...">
           </span>
         </label>
 
@@ -277,6 +341,7 @@ function exportCsv() {
             <button type="button" :class="{ active: viewMode === 'all' }" @click="viewMode = 'all'">All</button>
             <button type="button" :class="{ active: viewMode === 'region' }" @click="viewMode = 'region'">By Region</button>
             <button type="button" :class="{ active: viewMode === 'dealer' }" @click="viewMode = 'dealer'">By Dealer</button>
+            <button type="button" :class="{ active: viewMode === 'individual' }" @click="viewMode = 'individual'">By Individual SA</button>
           </div>
           <span v-if="fromDate === today && toDate === today" class="map-live"><i />Live · 30s</span>
           <span v-else class="map-historical">Historical</span>
@@ -498,6 +563,96 @@ function exportCsv() {
               <td class="rd-group-border">{{ num(dealerTotalRow.outlets_visit) }}</td>
               <td>{{ fmtAvg(dealerTotalRow.avg_outlets_visit) }}</td>
               <td v-for="(sku, si) in skus" :key="sku" :class="{ 'rd-group-border': si === 0 }">{{ num(dealerTotalRow.skus?.[sku] || 0) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Table 3: Performance By Individual SA (ALL) -->
+    <section v-if="viewMode === 'all' || viewMode === 'individual'" class="panel rd-card">
+      <div class="rd-card-head">
+        <div class="rd-card-title">
+          <h2>Performance By Individual SA (ALL)</h2>
+          <div class="rd-card-meta">
+            <span>Showing {{ filteredIndividuals.length }} of {{ allIndividuals.length }} SA · sorted by Outlets Visit (Z→A)</span>
+            <span>Date: {{ fromDate === toDate ? fromDate : `${fromDate} to ${toDate}` }}</span>
+          </div>
+        </div>
+      </div>
+      <div class="rd-table-wrap">
+        <table class="rd-table">
+          <thead>
+            <tr class="rd-h1">
+              <th rowspan="3" class="sticky-col-1">#</th>
+              <th rowspan="3">REGION</th>
+              <th rowspan="3">DEALER</th>
+              <th rowspan="3">EMP ID</th>
+              <th rowspan="3">SA NAME</th>
+              <th rowspan="3">POSITION</th>
+              <th rowspan="3">STATUS</th>
+              <th colspan="2" class="rd-group-border">Location</th>
+              <th rowspan="3" class="rd-group-border"># Outlets Visit</th>
+              <th rowspan="3">Total SKU</th>
+              <th :colspan="skus.length" class="rd-group-border">Execution Purchase outlet By SKU</th>
+            </tr>
+            <tr class="rd-h2">
+              <th colspan="2" class="rd-group-border">Actual Visit Location</th>
+              <th :colspan="skus.length" class="rd-group-border">SKU Breakdown</th>
+            </tr>
+            <tr class="rd-h3">
+              <th class="rd-group-border">District</th>
+              <th>Commune</th>
+              <th v-for="(sku, i) in skus" :key="sku" class="sku-col" :class="{ 'rd-group-border': i === 0 }">{{ sku }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(r, idx) in filteredIndividuals" :key="r.key">
+              <td class="sticky-col-1">{{ idx + 1 }}</td>
+              <td><strong>{{ r.region || '—' }}</strong></td>
+              <td><strong>{{ r.dealer || '—' }}</strong></td>
+              <td>{{ r.employee_id || '—' }}</td>
+              <td style="text-align:left;white-space:nowrap;font-weight:600">{{ r.name }}</td>
+              <td style="white-space:nowrap">{{ r.position }}</td>
+              <td>
+                <span class="badge" :class="r.status === 'Active' ? 'teal' : r.status === 'AL' ? 'amber' : 'gray'">
+                  <i />{{ r.status }}
+                </span>
+              </td>
+              <td class="rd-bar-cell rd-group-border">
+                <span v-if="r.district > 0" class="rd-bar-fill" :style="{ width: barWidth(r.district, individualMaxes.district) }"></span>
+                <span class="rd-bar-val" :class="{ zero: !r.district }">{{ num(r.district) }}</span>
+              </td>
+              <td class="rd-bar-cell">
+                <span v-if="r.commune > 0" class="rd-bar-fill" :style="{ width: barWidth(r.commune, individualMaxes.commune) }"></span>
+                <span class="rd-bar-val" :class="{ zero: !r.commune }">{{ num(r.commune) }}</span>
+              </td>
+              <td class="rd-bar-cell rd-group-border">
+                <span v-if="r.outlets_visit > 0" class="rd-bar-fill" :style="{ width: barWidth(r.outlets_visit, individualMaxes.outlets_visit) }"></span>
+                <span class="rd-bar-val" :style="{ color: r.outlets_visit >= 18 ? '#008445' : '#dc2626', fontWeight: 700 }">{{ num(r.outlets_visit) }}</span>
+              </td>
+              <td class="rd-bar-cell">
+                <span v-if="r.total_sku > 0" class="rd-bar-fill" :style="{ width: barWidth(r.total_sku, individualMaxes.total_sku) }"></span>
+                <span class="rd-bar-val" :class="{ zero: !r.total_sku }">{{ num(r.total_sku) }}</span>
+              </td>
+              <td v-for="(sku, si) in skus" :key="sku" class="rd-bar-cell" :class="{ 'rd-group-border': si === 0 }">
+                <span v-if="(r.skus?.[sku] || 0) > 0" class="rd-bar-fill" :style="{ width: barWidth(r.skus?.[sku], individualMaxes['sku:' + sku]) }"></span>
+                <span class="rd-bar-val" :class="{ zero: !(r.skus?.[sku] || 0) }">{{ num(r.skus?.[sku] || 0) }}</span>
+              </td>
+            </tr>
+            <tr class="rd-total-row">
+              <td class="sticky-col-1">Grand Total</td>
+              <td></td>
+              <td></td>
+              <td></td>
+              <td style="text-align:left">{{ individualTotalRow.name }}</td>
+              <td></td>
+              <td>{{ individualTotalRow.status }}</td>
+              <td class="rd-group-border">{{ num(individualTotalRow.district) }}</td>
+              <td>{{ num(individualTotalRow.commune) }}</td>
+              <td class="rd-group-border">{{ num(individualTotalRow.outlets_visit) }}</td>
+              <td>{{ num(individualTotalRow.total_sku) }}</td>
+              <td v-for="(sku, si) in skus" :key="sku" :class="{ 'rd-group-border': si === 0 }">{{ num(individualTotalRow.skus?.[sku] || 0) }}</td>
             </tr>
           </tbody>
         </table>

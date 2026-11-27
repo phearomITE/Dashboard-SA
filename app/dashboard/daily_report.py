@@ -164,13 +164,23 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
     start_dt = datetime.combine(start_day, time.min)
     end_dt = datetime.combine(end_day + timedelta(days=1), time.min)
 
-    # 1. Roster members (Sales Team counts + fallback scope lookup) — projected columns to minimize DB egress
+    # 1. Roster members (Sales Team counts + fallback scope lookup + Individual SA roster)
     roster_rows = (
-        db.query(SAList.region, SAList.dealer, SAList.telegram_user_id, SAList.position)
+        db.query(
+            SAList.id,
+            SAList.employee_id,
+            SAList.name,
+            SAList.region,
+            SAList.dealer,
+            SAList.telegram_user_id,
+            SAList.position,
+        )
         .filter(SAList.is_deleted == 0, SAList.is_active == 1)
         .all()
     )
     roster_scope_by_tid: dict[int, tuple[str, str]] = {}
+    sa_profiles: dict[str, dict] = {}
+    sa_key_by_tid: dict[int, str] = {}
 
     dealer_keys: list[tuple[str, str]] = list(REPORT_DAILY_DEALERS)
     dealer_key_set = set(dealer_keys)
@@ -195,14 +205,31 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
     for r in roster_rows:
         reg = (r.region or "").strip().upper()
         dlr = (r.dealer or "").strip().upper()
-        if r.telegram_user_id and int(r.telegram_user_id) > 0 and reg in region_buckets:
-            roster_scope_by_tid[int(r.telegram_user_id)] = (reg, dlr)
+        tid_r = int(r.telegram_user_id or 0)
+        if tid_r > 0 and reg in region_buckets:
+            roster_scope_by_tid[tid_r] = (reg, dlr)
         bucket_key = _position_bucket(r.position)
         if reg in region_buckets:
             region_buckets[reg][bucket_key] += 1
         dkey = _ensure_dealer(reg, dlr)
         if dkey:
             dealer_buckets[dkey][bucket_key] += 1
+        sa_k = f"tid:{tid_r}" if tid_r > 0 else f"roster:{r.id}"
+        if sa_k not in sa_profiles:
+            sa_profiles[sa_k] = {
+                "key": sa_k,
+                "telegram_id": str(tid_r) if tid_r > 0 else "",
+                "employee_id": (r.employee_id or "").strip(),
+                "name": (r.name or "").strip() or (str(tid_r) if tid_r > 0 else f"SA #{r.id}"),
+                "region": reg,
+                "dealer": dlr,
+                "position": (r.position or "SA").strip(),
+                "is_roster": True,
+                "pins": 0,
+                "skus": {sku: 0 for sku in REPORT_DAILY_SKUS},
+            }
+        if tid_r > 0:
+            sa_key_by_tid[tid_r] = sa_k
 
     # 2. Annual Leave overlapping [start_dt, end_dt)
     al_users = (
@@ -238,6 +265,7 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
     pins = (
         db.query(
             PinHistory.telegram_user_id,
+            PinHistory.name,
             PinHistory.group_name,
             PinHistory.region,
             PinHistory.dealer,
@@ -254,6 +282,33 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
     districts_dealer: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
     communes_region: dict[str, set[tuple[str, str, str]]] = defaultdict(set)
     communes_dealer: dict[tuple[str, str], set[tuple[str, str, str]]] = defaultdict(set)
+    districts_sa: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    communes_sa: dict[str, set[tuple[str, str, str]]] = defaultdict(set)
+    reported_outlets_sa: dict[str, set[tuple]] = defaultdict(set)
+    manual_al_tids: set[int] = set()
+    for _tids in al_tids_region.values():
+        manual_al_tids.update(_tids)
+
+    def _ensure_sa(tid_val: int, name_val: str | None, reg_val: str, dlr_val: str) -> str | None:
+        if tid_val <= 0:
+            return None
+        sa_k = sa_key_by_tid.get(tid_val)
+        if sa_k is None:
+            sa_k = f"tid:{tid_val}"
+            sa_key_by_tid[tid_val] = sa_k
+            sa_profiles[sa_k] = {
+                "key": sa_k,
+                "telegram_id": str(tid_val),
+                "employee_id": "",
+                "name": (name_val or "").strip() or str(tid_val),
+                "region": reg_val,
+                "dealer": dlr_val,
+                "position": "SA",
+                "is_roster": False,
+                "pins": 0,
+                "skus": {sku: 0 for sku in REPORT_DAILY_SKUS},
+            }
+        return sa_k
 
     for p in pins:
         tid = int(p.telegram_user_id or 0)
@@ -281,12 +336,20 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
                 districts_dealer[dkey].add((prov, dist))
             if comm:
                 communes_dealer[dkey].add((prov, dist, comm))
+        sa_k = _ensure_sa(tid, p.name, reg, dlr)
+        if sa_k:
+            sa_profiles[sa_k]["pins"] += 1
+            if dist:
+                districts_sa[sa_k].add((prov, dist))
+            if comm:
+                communes_sa[sa_k].add((prov, dist, comm))
 
     # 4. SalePhotoReport -> Execution Purchase outlet By SKU (projected columns, deduplicated per album / outlet)
     reports = (
         db.query(
             SalePhotoReport.id,
             SalePhotoReport.telegram_user_id,
+            SalePhotoReport.name,
             SalePhotoReport.group_id,
             SalePhotoReport.group_name,
             SalePhotoReport.submitted_at,
@@ -324,6 +387,7 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
             dedup_key = ("cap", tid, int(rep.group_id or 0), minute_bucket, (rep.caption or "").strip()[:120])
 
         skus = extract_purchased_skus(rep.caption)
+        sa_k = _ensure_sa(tid, rep.name, reg, dlr) if (outlet_name or skus) else None
         if outlet_name or skus:
             if reg in region_buckets:
                 reported_outlets_region[reg].add(dedup_key)
@@ -334,6 +398,8 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
                 reported_outlets_dealer[dkey].add(dedup_key)
                 if tid > 0:
                     active_tids_dealer[dkey].add(tid)
+            if sa_k:
+                reported_outlets_sa[sa_k].add(dedup_key)
         if not skus:
             continue
         new_skus = skus - seen_outlet_skus[dedup_key]
@@ -347,6 +413,9 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
         if dkey:
             for sku in new_skus:
                 dealer_buckets[dkey]["skus"][sku] += 1
+        if sa_k:
+            for sku in new_skus:
+                sa_profiles[sa_k]["skus"][sku] += 1
 
     # Auto-AL activates at 16:00 PM local time for today (and always for past dates)
     auto_al = (end_day < now.date()) or (end_day == now.date() and now.hour >= 16)
@@ -410,6 +479,60 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
     dealers_total["commune"] = len(all_communes)
     dealers_total["avg_outlets_visit"] = sum(int(round(r["avg_outlets_visit"])) for r in dealers_out)
 
+    # Finalize Performance By Individual SA (ALL roster SAs + any extra active SAs)
+    individuals_out = []
+    for sa_k, prof in sa_profiles.items():
+        visits = max(int(prof["pins"]), len(reported_outlets_sa[sa_k]))
+        tid_int = int(prof["telegram_id"]) if prof["telegram_id"].isdigit() else 0
+        if visits > 0:
+            sa_status = "Active"
+        elif auto_al or (tid_int > 0 and tid_int in manual_al_tids):
+            sa_status = "AL"
+        else:
+            sa_status = "Inactive"
+        total_sku = sum(prof["skus"].values())
+        individuals_out.append({
+            "key": sa_k,
+            "telegram_id": prof["telegram_id"],
+            "employee_id": prof["employee_id"],
+            "name": prof["name"],
+            "region": prof["region"],
+            "dealer": prof["dealer"],
+            "position": prof["position"],
+            "status": sa_status,
+            "district": len(districts_sa[sa_k]),
+            "commune": len(communes_sa[sa_k]),
+            "outlets_visit": visits,
+            "total_sku": total_sku,
+            "skus": prof["skus"],
+        })
+
+    individuals_out.sort(
+        key=lambda r: (
+            -r["outlets_visit"],
+            -r["total_sku"],
+            REPORT_DAILY_REGIONS.index(r["region"]) if r["region"] in REPORT_DAILY_REGIONS else 99,
+            r["dealer"],
+            r["name"].lower(),
+        )
+    )
+    individuals_total = {
+        "region": "Grand Total",
+        "dealer": "",
+        "employee_id": "",
+        "name": f"{len(individuals_out)} SA",
+        "position": "",
+        "status": f"{sum(1 for r in individuals_out if r['status'] == 'Active')} Active",
+        "sa_count": len(individuals_out),
+        "active_count": sum(1 for r in individuals_out if r["status"] == "Active"),
+        "al_count": sum(1 for r in individuals_out if r["status"] == "AL"),
+        "district": len(all_districts),
+        "commune": len(all_communes),
+        "outlets_visit": sum(r["outlets_visit"] for r in individuals_out),
+        "total_sku": sum(r["total_sku"] for r in individuals_out),
+        "skus": {sku: sum(r["skus"][sku] for r in individuals_out) for sku in REPORT_DAILY_SKUS},
+    }
+
     return {
         "now": now.isoformat(),
         "auto_al": auto_al,
@@ -422,15 +545,18 @@ def daily_report_data(db, from_date: date | None = None, to_date: date | None = 
         "regions_total": regions_total,
         "dealers": dealers_out,
         "dealers_total": dealers_total,
+        "individuals": individuals_out,
+        "individuals_total": individuals_total,
     }
 
 
 def build_daily_report_workbook(data: dict) -> bytes:
-    """Export Report Daily to an Excel workbook with 2 sheets: By Region and By Dealer."""
+    """Export Report Daily to an Excel workbook with 3 sheets: By Region, By Dealer, and By Individual SA."""
     wb = Workbook()
     ws_region = wb.active
     ws_region.title = "By Region"
     ws_dealer = wb.create_sheet(title="By Dealer")
+    ws_sa = wb.create_sheet(title="By Individual SA")
 
     skus = data["skus"]
     header_fill = PatternFill("solid", fgColor="14532D")
@@ -601,6 +727,138 @@ def build_daily_report_workbook(data: dict) -> bytes:
 
     populate_sheet(ws_region, "Daily Sales Report", data["regions"], data["regions_total"], include_dealer=False)
     populate_sheet(ws_dealer, "Daily Sales Report by Dealer", data["dealers"], data["dealers_total"], include_dealer=True)
+
+    # Sheet 3: Performance By Individual SA (ALL)
+    def populate_individual_sheet(ws, rows: list[dict], total_row: dict):
+        ws.views.sheetView[0].showGridLines = True
+        date_text = data["from_date"] if data["from_date"] == data["to_date"] else f"{data['from_date']} to {data['to_date']}"
+        ws["A1"] = "Region: R1 to R8"
+        ws["A2"] = f"Date: {date_text}"
+        ws["A3"] = f"#SA: {len(rows)}"
+        ws["A4"] = "Performance By Individual SA (ALL)"
+        for r_idx in (1, 2, 3):
+            ws.cell(r_idx, 1).font = dark_bold
+        ws["A4"].font = title_font
+
+        lead_cols = 6  # REGION, DEALER, EMP ID, SA NAME, POSITION, STATUS
+        c_loc = lead_cols + 1       # District, Commune (2 cols)
+        c_visits = c_loc + 2        # # Outlets Visit
+        c_tot_sku = c_visits + 1    # Total SKU
+        c_sku = c_tot_sku + 1       # SKU columns
+        total_cols = c_sku + len(skus) - 1
+
+        h1, h2, h3 = 5, 6, 7
+        ws.row_dimensions[h1].height = 24
+        ws.row_dimensions[h2].height = 20
+        ws.row_dimensions[h3].height = 38
+
+        lead_headers = ["REGION", "DEALER", "EMP ID", "SA NAME", "POSITION", "STATUS"]
+        for idx, lbl in enumerate(lead_headers, start=1):
+            ws.cell(h1, idx, lbl)
+            ws.merge_cells(start_row=h1, start_column=idx, end_row=h3, end_column=idx)
+
+        ws.cell(h1, c_loc, "Location")
+        ws.merge_cells(start_row=h1, start_column=c_loc, end_row=h1, end_column=c_loc + 1)
+        ws.cell(h2, c_loc, "Actual Visit Location")
+        ws.merge_cells(start_row=h2, start_column=c_loc, end_row=h2, end_column=c_loc + 1)
+        ws.cell(h3, c_loc, "District")
+        ws.cell(h3, c_loc + 1, "Commune")
+
+        ws.cell(h1, c_visits, "# Outlets Visit")
+        ws.merge_cells(start_row=h1, start_column=c_visits, end_row=h3, end_column=c_visits)
+        ws.cell(h1, c_tot_sku, "Total SKU")
+        ws.merge_cells(start_row=h1, start_column=c_tot_sku, end_row=h3, end_column=c_tot_sku)
+
+        ws.cell(h1, c_sku, "Execution Purchase outlet By SKU")
+        ws.merge_cells(start_row=h1, start_column=c_sku, end_row=h1, end_column=total_cols)
+        ws.cell(h2, c_sku, "SKU Availability (1 per Outlet)")
+        ws.merge_cells(start_row=h2, start_column=c_sku, end_row=h2, end_column=total_cols)
+        for offset, sku in enumerate(skus, start=c_sku):
+            ws.cell(h3, offset, sku)
+
+        for r_idx in (h1, h2, h3):
+            for c_idx in range(1, total_cols + 1):
+                cell = ws.cell(r_idx, c_idx)
+                is_tall_dark = c_idx <= lead_cols or c_idx in (c_visits, c_tot_sku)
+                if r_idx == h1 or is_tall_dark:
+                    cell.fill = header_fill
+                    cell.font = white_bold
+                elif r_idx == h2:
+                    cell.fill = sub_fill
+                    cell.font = green_bold
+                else:
+                    cell.fill = col_fill
+                    cell.font = dark_bold
+                cell.alignment = center
+                cell.border = border
+
+        left_align = Alignment(horizontal="left", vertical="center", wrap_text=False)
+        red_bold = Font(bold=True, color="DC2626", size=9.5)
+        ok_green_bold = Font(bold=True, color="008445", size=9.5)
+
+        data_start = h3 + 1
+        cur = data_start
+        col_maxes: dict[int, float] = {c_idx: 0.0 for c_idx in range(c_loc, total_cols + 1)}
+        for item in rows:
+            ws.row_dimensions[cur].height = 20
+            vals = [
+                item["region"], item["dealer"], item["employee_id"] or "—", item["name"], item["position"], item["status"],
+                item["district"], item["commune"], item["outlets_visit"], item["total_sku"],
+                *[item["skus"].get(sku, 0) for sku in skus],
+            ]
+            for c_idx, val in enumerate(vals, start=1):
+                cell = ws.cell(cur, c_idx, val)
+                cell.border = border
+                if c_idx <= lead_cols:
+                    cell.fill = lead_fill
+                    cell.font = dark_bold if c_idx in (1, 2, 4) else value_font
+                    cell.alignment = left_align if c_idx == 4 else center
+                else:
+                    cell.alignment = center
+                    num_val = float(val or 0)
+                    if num_val > col_maxes[c_idx]:
+                        col_maxes[c_idx] = num_val
+                    if c_idx == c_visits:
+                        cell.font = ok_green_bold if num_val >= 18 else red_bold
+                    else:
+                        cell.font = value_font if num_val > 0 else zero_font
+            cur += 1
+
+        data_end = cur - 1
+        if data_end >= data_start:
+            for start_c, end_c in ((c_loc, c_loc + 1), (c_visits, c_visits), (c_tot_sku, c_tot_sku), (c_sku, total_cols)):
+                group_max = max((col_maxes[c] for c in range(start_c, end_c + 1)), default=0.0)
+                if group_max <= 0:
+                    continue
+                rule = DataBarRule(
+                    start_type="num", start_value=0, end_type="num", end_value=group_max,
+                    color="EF4444", showValue=True, minLength=0, maxLength=100,
+                )
+                ws.conditional_formatting.add(f"{get_column_letter(start_c)}{data_start}:{get_column_letter(end_c)}{data_end}", rule)
+
+        ws.row_dimensions[cur].height = 22
+        tot_vals = [
+            "Grand Total", "", "", total_row.get("name", f"{len(rows)} SA"), "", total_row.get("status", ""),
+            total_row["district"], total_row["commune"], total_row["outlets_visit"], total_row["total_sku"],
+            *[total_row["skus"].get(sku, 0) for sku in skus],
+        ]
+        for c_idx, val in enumerate(tot_vals, start=1):
+            cell = ws.cell(cur, c_idx, val)
+            cell.fill = total_fill
+            cell.font = dark_bold
+            cell.border = total_border
+            cell.alignment = left_align if c_idx == 4 else center
+
+        widths = {1: 10, 2: 11, 3: 13, 4: 26, 5: 16, 6: 11}
+        for c_idx, w in widths.items():
+            ws.column_dimensions[get_column_letter(c_idx)].width = w
+        for c_idx in range(c_loc, c_sku):
+            ws.column_dimensions[get_column_letter(c_idx)].width = 11.5
+        for c_idx in range(c_sku, total_cols + 1):
+            ws.column_dimensions[get_column_letter(c_idx)].width = 15.5
+        ws.freeze_panes = f"{get_column_letter(c_loc)}{data_start}"
+
+    populate_individual_sheet(ws_sa, data.get("individuals", []), data.get("individuals_total", {}))
 
     buf = BytesIO()
     wb.save(buf)
