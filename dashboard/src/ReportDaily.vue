@@ -381,15 +381,6 @@ function exportCsv() {
         ...prods.map(p => r.products?.[p] || 0), r.total,
       ]),
       ['Grand Total', '', '', '', '', '', '', '', '', '', countOutletsTotalRow.value.purchase_outlet, ...prods.map(p => countOutletsTotalRow.value.products?.[p] || 0), countOutletsTotalRow.value.total],
-      [],
-      ['Daily Report By Commune'],
-      [`Date: ${dateText}`, `Communes: ${uniqueCommunesCount.value} / 1,651`],
-      ['No', 'Region', 'Dealer', 'Province', 'District', 'Commune', 'Selling Date', 'Purchase Outlet', ...prods, 'Total'],
-      ...filteredByCommune.value.map((r, i) => [
-        i + 1, r.region, r.dealer, r.province, r.district, r.commune, r.selling_date, r.purchase_outlet,
-        ...prods.map(p => r.products?.[p] || 0), r.total,
-      ]),
-      ['Grand Total', '', '', '', '', `${uniqueCommunesCount.value} / 1,651`, '', byCommuneTotalRow.value.purchase_outlet, ...prods.map(p => byCommuneTotalRow.value.products?.[p] || 0), byCommuneTotalRow.value.total],
     ]
     const csv = '\uFEFF' + lines.map(row => row.map(v => '"' + String(v ?? '').replaceAll('"', '""') + '"').join(',')).join('\r\n')
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
@@ -488,11 +479,6 @@ function exportCsv() {
             <button type="button" :class="{ active: viewMode === 'region' }" @click="viewMode = 'region'">By Region</button>
             <button type="button" :class="{ active: viewMode === 'dealer' }" @click="viewMode = 'dealer'">By Dealer</button>
             <button type="button" :class="{ active: viewMode === 'individual' }" @click="viewMode = 'individual'">By Individual SA</button>
-          </div>
-          <div v-else class="rd-tabs" role="tablist" aria-label="Product report view">
-            <button type="button" :class="{ active: productViewMode === 'all' }" @click="productViewMode = 'all'">All</button>
-            <button type="button" :class="{ active: productViewMode === 'outlet' }" @click="productViewMode = 'outlet'">Count Outlet</button>
-            <button type="button" :class="{ active: productViewMode === 'commune' }" @click="productViewMode = 'commune'">By Commune</button>
           </div>
           <span v-if="fromDate === today && toDate === today" class="map-live"><i />Live · 30s</span>
           <span v-else class="map-historical">Historical</span>
@@ -811,13 +797,13 @@ function exportCsv() {
     </section>
 
     <!-- SUB-PAGE 2: PERFORMANCE PRODUCT -->
-    <!-- Product Table 1: Daily Report Count Outlet -->
-    <section v-if="subPage === 'product' && (productViewMode === 'all' || productViewMode === 'outlet')" class="panel rd-card">
+    <!-- Daily Report Count Outlet -->
+    <section v-if="subPage === 'product'" class="panel rd-card">
       <div class="rd-card-head">
         <div class="rd-card-title">
           <h2>Daily Report Count Outlet</h2>
           <div class="rd-card-meta">
-            <span>Showing {{ filteredCountOutlets.length }} rows · Purchase Outlet = Cartons / 2 (1 Ctn = 0.5 · 2 Ctns = 1 · 4 Ctns = 2)</span>
+            <span>Showing {{ filteredCountOutlets.length }} rows · 1 Carton = 0.5 Outlet · ≥2 Cartons = 1 Outlet</span>
             <span>Date: {{ fromDate === toDate ? fromDate : `${fromDate} to ${toDate}` }}</span>
           </div>
         </div>
@@ -865,60 +851,6 @@ function exportCsv() {
               <td class="rd-group-border">{{ fmtQty(countOutletsTotalRow.purchase_outlet) }}</td>
               <td v-for="(prod, pi) in perfProducts" :key="prod" :class="{ 'rd-group-border': pi === 0 }">{{ fmtQty(countOutletsTotalRow.products?.[prod] || 0) }}</td>
               <td class="rd-group-border">{{ fmtQty(countOutletsTotalRow.total) }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <!-- Product Table 2: Daily Report By Commune -->
-    <section v-if="subPage === 'product' && (productViewMode === 'all' || productViewMode === 'commune')" class="panel rd-card">
-      <div class="rd-card-head">
-        <div class="rd-card-title">
-          <h2>Daily Report By Commune</h2>
-          <div class="rd-card-meta">
-            <span>Communes: {{ num(uniqueCommunesCount) }} / 1,651 in Cambodia ({{ filteredByCommune.length }} rows)</span>
-            <span>Date: {{ fromDate === toDate ? fromDate : `${fromDate} to ${toDate}` }}</span>
-          </div>
-        </div>
-      </div>
-      <div class="rd-table-wrap">
-        <table class="rd-table">
-          <thead>
-            <tr class="rd-h1">
-              <th class="sticky-col-1">No</th>
-              <th>Region</th>
-              <th>Dealer</th>
-              <th>Province</th>
-              <th>District</th>
-              <th>Commune</th>
-              <th>Selling Date</th>
-              <th class="rd-group-border">Purchase Outlet</th>
-              <th v-for="(prod, pi) in perfProducts" :key="prod" class="sku-col" :class="{ 'rd-group-border': pi === 0 }">{{ prod }}</th>
-              <th class="rd-group-border">Total</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(r, idx) in filteredByCommune" :key="`${r.region}-${r.dealer}-${r.province}-${r.district}-${r.commune}-${r.selling_date}-${idx}`">
-              <td class="sticky-col-1">{{ idx + 1 }}</td>
-              <td><strong>{{ r.region || '—' }}</strong></td>
-              <td><strong>{{ r.dealer || '—' }}</strong></td>
-              <td style="text-align:left;white-space:nowrap">{{ r.province || '—' }}</td>
-              <td style="text-align:left;white-space:nowrap">{{ r.district || '—' }}</td>
-              <td style="text-align:left;white-space:nowrap">{{ r.commune || '—' }}</td>
-              <td style="white-space:nowrap">{{ r.selling_date }}</td>
-              <td class="rd-group-border" style="font-weight:700;color:#008445">{{ fmtQty(r.purchase_outlet) }}</td>
-              <td v-for="(prod, pi) in perfProducts" :key="prod" :class="{ 'rd-group-border': pi === 0 }">
-                <span class="rd-bar-val" :class="{ zero: !(r.products?.[prod] || 0) }">{{ fmtQty(r.products?.[prod] || 0) }}</span>
-              </td>
-              <td class="rd-group-border" style="font-weight:700">{{ fmtQty(r.total) }}</td>
-            </tr>
-            <tr class="rd-total-row">
-              <td class="sticky-col-1">Grand Total</td>
-              <td></td><td></td><td></td><td></td><td style="white-space:nowrap">{{ num(uniqueCommunesCount) }} / 1,651</td><td></td>
-              <td class="rd-group-border">{{ fmtQty(byCommuneTotalRow.purchase_outlet) }}</td>
-              <td v-for="(prod, pi) in perfProducts" :key="prod" :class="{ 'rd-group-border': pi === 0 }">{{ fmtQty(byCommuneTotalRow.products?.[prod] || 0) }}</td>
-              <td class="rd-group-border">{{ fmtQty(byCommuneTotalRow.total) }}</td>
             </tr>
           </tbody>
         </table>

@@ -239,8 +239,8 @@ def product_report_data(db, from_date: date | None = None, to_date: date | None 
         total_cartons = sum(qty_map.values())
         if total_cartons <= 0:
             continue
-        # Business rule: Purchase Outlet = total_cartons / 2 (1 carton = 0.5, 2 cartons = 1, 4 cartons = 2)
-        purchase_outlet = total_cartons / 2.0
+        # Business rule: 1 carton = 0.5 Purchase Outlet; >= 2 cartons (e.g. 2 or 4 cartons) = 1.0 Purchase Outlet
+        purchase_outlet = min(1.0, total_cartons / 2.0)
 
         details = report_details(rep.caption)
         roster_info = roster_by_tid.get(tid, {})
@@ -355,11 +355,10 @@ def product_report_data(db, from_date: date | None = None, to_date: date | None 
 
 
 def build_product_report_workbook(data: dict) -> bytes:
-    """Export Performance Product to a 2-sheet Excel workbook: Daily Report Count Outlet & Daily Report By Commune."""
+    """Export Performance Product to an Excel workbook with Daily Report Count Outlet."""
     wb = Workbook()
     ws_outlet = wb.active
     ws_outlet.title = "Daily Report Count Outlet"
-    ws_commune = wb.create_sheet(title="Daily Report By Commune")
 
     products = data["products"]
     header_fill = PatternFill("solid", fgColor="14532D")
@@ -471,21 +470,7 @@ def build_product_report_workbook(data: dict) -> bytes:
             r["selling_date"], r["sales_type"], r["district"], r["commune"],
         ],
         {5, 9, 10},
-        subtitle_extra="Purchase Outlet = Cartons / 2",
-    )
-    unique_communes = len({(r["province"], r["district"], r["commune"]) for r in data["by_commune"] if r.get("commune")})
-    _write_sheet(
-        ws_commune,
-        "Daily Report By Commune",
-        ["No", "Region", "Dealer", "Province", "District", "Commune", "Selling Date"],
-        data["by_commune"],
-        data["by_commune_total"],
-        lambda r: [
-            r["no"], r["region"], r["dealer"], r["province"], r["district"], r["commune"], r["selling_date"],
-        ],
-        {4, 5, 6},
-        subtitle_extra=f"Communes: {unique_communes} / 1,651 in Cambodia",
-        total_commune_label=f"{unique_communes} / 1,651",
+        subtitle_extra="1 Carton = 0.5 Outlet · ≥2 Cartons = 1 Outlet",
     )
 
     buf = BytesIO()
