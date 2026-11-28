@@ -629,7 +629,7 @@ export async function handleReportDailyProductsExport(db, fromDate, toDate) {
 
 export async function handleLiveMap(db, day, fromDate, toDate) {
   const { now, startDay, endDay, startIso, endIso } = clampDateRange(fromDate || day, toDate || day);
-  const [pinsRes, dealersRes, rosterRes, alertsRes] = await db.batch([
+  const [pinsRes, dealersRes, rosterRes, alertsRes, repsRes] = await db.batch([
     db.prepare(
       `SELECT id, telegram_user_id, group_id, group_name, name, username, lat, lon, map_link,
               COALESCE(event_at, pinned_at) AS at, outlet_name, reported_employee_id,
@@ -641,9 +641,15 @@ export async function handleLiveMap(db, day, fromDate, toDate) {
     db.prepare(`SELECT region, dealer, lat, lon FROM dealer_locations ORDER BY region, dealer`),
     db.prepare(`SELECT telegram_user_id, employee_id, name, username, region, dealer, position FROM sa_list WHERE is_deleted = 0 AND is_active = 1`),
     db.prepare(
-      `SELECT telegram_user_id, group_id, name, region, dealer, reason_text, reason_submitted_at
+      `SELECT telegram_user_id, group_id, group_name, name, username, region, dealer, reason_text, voice_to_text
        FROM missing_sale_photo_alerts
-       WHERE group_id < 0 AND missed_at >= ? AND missed_at < ? AND reason_text IS NOT NULL AND reason_text != ''`
+       WHERE group_id < 0 AND window_end >= ? AND window_end < ?
+       ORDER BY window_end ASC`
+    ).bind(startIso, endIso),
+    db.prepare(
+      `SELECT telegram_user_id, group_name, submitted_at
+       FROM sale_photo_reports
+       WHERE group_id < 0 AND submitted_at >= ? AND submitted_at < ?`
     ).bind(startIso, endIso),
   ]);
 
@@ -659,55 +665,94 @@ export async function handleLiveMap(db, day, fromDate, toDate) {
     return { region: reg, dealer: dlr, lat: Number(d.lat), lon: Number(d.lon) };
   });
 
+  const repTimesByUser = new Map();
+  const reportBuckets = new Map();
+  for (const r of repsRes.results || []) {
+    const uid = String(r.telegram_user_id || "");
+    if (!uid) continue;
+    const ms = Date.parse(String(r.submitted_at || "") + "Z") || 0;
+    if (!repTimesByUser.has(uid)) repTimesByUser.set(uid, []);
+    repTimesByUser.get(uid).push(ms);
+    const ri = rosterByTid.get(Number(uid));
+    const code = groupCodeFromName(r.group_name);
+    const reg = String(ri?.region || regionFromGroup(r.group_name) || (code ? code.split("-")[0] : "")).toUpperCase();
+    const dlr = String(ri?.dealer || (code && code.includes("-") ? code.split("-")[1] : "")).toUpperCase();
+    const rk = `${uid}|${reg}|${dlr}`;
+    if (!reportBuckets.has(rk)) {
+      reportBuckets.set(rk, { employee_id: uid, name: ri?.name || "", username: ri?.username || "", region: reg, dealer: dlr, count: 0 });
+    }
+    reportBuckets.get(rk).count += 1;
+  }
+
   const lastByUserDay = new Map();
+  const seqByUserDay = new Map();
   const events = (pinsRes.results || []).map((p) => {
     const tid = Number(p.telegram_user_id || 0);
+    const uid = String(tid || "");
     const ri = rosterByTid.get(tid);
     const code = groupCodeFromName(p.group_name);
     const reg = String(p.region || ri?.region || regionFromGroup(p.group_name) || (code ? code.split("-")[0] : "")).toUpperCase();
     const dlr = String(p.dealer || ri?.dealer || (code && code.includes("-") ? code.split("-")[1] : "")).toUpperCase();
     const lat = Number(p.lat);
     const lon = Number(p.lon);
-    const dayKey = `${tid}|${String(p.at || "").slice(0, 10)}`;
+    const dayKey = `${uid}|${String(p.at || "").slice(0, 10)}`;
+    const sequence = (seqByUserDay.get(dayKey) || 0) + 1;
+    seqByUserDay.set(dayKey, sequence);
+
     let legKm = p.leg_km != null && Number(p.leg_km) > 0 ? Number(p.leg_km) : null;
     if (legKm === null) {
       const prev = lastByUserDay.get(dayKey) || dealerMap.get(`${reg}|${dlr}`);
       if (prev) legKm = Math.max(0.01, Math.round(haversineKm(prev[0], prev[1], lat, lon) * 100) / 100);
     }
     lastByUserDay.set(dayKey, [lat, lon]);
+
+    const pinMs = Date.parse(String(p.at || "") + "Z") || 0;
+    const repTimes = repTimesByUser.get(uid) || [];
+    const isOutlet = Boolean(p.outlet_name) || repTimes.some((rms) => Math.abs(rms - pinMs) <= 1200 * 1000);
+    const staffEmployeeId = String(p.reported_employee_id || "").trim() || String(ri?.employee_id || "").trim() || uid;
+
     return {
       id: p.id,
-      telegram_id: String(tid || ""),
-      employee_id: ri?.employee_id || p.reported_employee_id || "",
-      name: ri?.name || p.name || String(tid),
-      username: ri?.username || p.username || "",
-      group_id: String(p.group_id || ""),
-      group: p.group_name || "",
+      employee_id: uid,
+      staff_employee_id: staffEmployeeId,
+      name: p.name || ri?.name || uid,
+      username: p.username || ri?.username || "",
+      outlet_name: p.outlet_name || null,
+      reported_employee_id: p.reported_employee_id || null,
+      is_outlet: isOutlet,
       region: reg,
       dealer: dlr,
-      position: ri?.position || "SA",
+      group: p.group_name || String(p.group_id || ""),
+      province: p.province || null,
+      district: p.district || null,
+      commune: p.commune || null,
       lat,
       lon,
-      map_link: p.map_link || `https://maps.google.com/?q=${lat},${lon}`,
       at: p.at,
-      outlet_name: p.outlet_name || "",
-      is_outlet: Boolean(p.outlet_name),
-      province: p.province || "",
-      district: p.district || "",
-      commune: p.commune || "",
+      outlet: sequence,
       leg_km: legKm,
     };
   });
 
-  const reasons = (alertsRes.results || []).map((a) => ({
-    telegram_id: String(a.telegram_user_id || ""),
-    group_id: String(a.group_id || ""),
-    name: a.name || "",
-    region: a.region || "",
-    dealer: a.dealer || "",
-    reason: a.reason_text || "",
-    at: a.reason_submitted_at || "",
-  }));
+  const reasons = {};
+  const missBuckets = new Map();
+  for (const a of alertsRes.results || []) {
+    const uid = String(a.telegram_user_id || "");
+    const ri = rosterByTid.get(Number(uid));
+    const code = groupCodeFromName(a.group_name);
+    const reg = String(a.region || regionFromGroup(a.group_name) || (code ? code.split("-")[0] : "") || ri?.region || "").toUpperCase();
+    const dlr = String(a.dealer || (code && code.includes("-") ? code.split("-")[1] : "") || ri?.dealer || "").toUpperCase();
+    const mk = `${uid}|${reg}|${dlr}`;
+    if (!missBuckets.has(mk)) {
+      missBuckets.set(mk, { employee_id: uid, name: a.name || ri?.name || "", username: a.username || ri?.username || "", region: reg, dealer: dlr, count: 0 });
+    }
+    missBuckets.get(mk).count += 1;
+    const txt = String(a.reason_text || "").trim();
+    if (txt) {
+      if (!reasons[uid]) reasons[uid] = [];
+      if (!reasons[uid].includes(txt)) reasons[uid].push(txt);
+    }
+  }
 
   return {
     day: endDay,
@@ -715,8 +760,10 @@ export async function handleLiveMap(db, day, fromDate, toDate) {
     to_date: endDay,
     now: formatLocalISO(now),
     reasons,
-    dealers,
+    reports: [...reportBuckets.values()],
+    misses: [...missBuckets.values()],
     events,
+    dealers,
   };
 }
 

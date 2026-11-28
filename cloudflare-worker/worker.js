@@ -67,6 +67,41 @@ async function serveStaticAsset(pathname, env) {
   });
 }
 
+const EDGE_CACHEABLE_API = new Set([
+  "/api/workspace",
+  "/api/live-map",
+  "/api/report-daily",
+  "/api/report-daily/products",
+  "/api/analytics",
+  "/api/missing-report",
+]);
+
+async function cachedApiJson(request, ctx, ttlSeconds, computeFn) {
+  const cache = caches.default;
+  const cacheKey = new Request(request.url, { method: "GET" });
+  const hit = await cache.match(cacheKey);
+  if (hit) {
+    const h = new Headers(hit.headers);
+    h.set("X-Edge-Cache", "HIT");
+    return new Response(hit.body, { status: hit.status, headers: h });
+  }
+  const data = await computeFn();
+  const body = JSON.stringify(data);
+  const resp = new Response(body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": `public, max-age=${ttlSeconds}`,
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "X-Powered-By": "Cloudflare-Workers-D1",
+      "X-Edge-Cache": "MISS",
+    },
+  });
+  ctx.waitUntil(cache.put(cacheKey, resp.clone()));
+  return resp;
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -143,20 +178,20 @@ export default {
         return await handleTelegramWebhook(request, env.DB, env);
       }
 
-      // 3. Dashboard API Routes (100% Cloudflare D1)
+      // 3. Dashboard API Routes (100% Cloudflare D1 + 20s Edge Cache for instant page switching)
       if (path === "/api/mode" && method === "GET") {
         return jsonResponse({ preview: false, auth_required: false });
       }
       if (path === "/api/workspace" && method === "GET") {
-        return jsonResponse(await handleWorkspace(env.DB));
+        return await cachedApiJson(request, ctx, 20, () => handleWorkspace(env.DB));
       }
       if (path.startsWith("/api/profile-photo/") && method === "GET") {
         const tid = path.slice("/api/profile-photo/".length);
         return await handleProfilePhoto(tid, env, ctx, request.url);
       }
       if (path === "/api/live-map" && method === "GET") {
-        return jsonResponse(
-          await handleLiveMap(env.DB, url.searchParams.get("day"), url.searchParams.get("from_date"), url.searchParams.get("to_date"))
+        return await cachedApiJson(request, ctx, 20, () =>
+          handleLiveMap(env.DB, url.searchParams.get("day"), url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }
       if (path === "/api/live-map/areas" && method === "GET") {
@@ -167,20 +202,24 @@ export default {
         return jsonResponse(await handleRoadRoute(body));
       }
       if (path === "/api/report-daily" && method === "GET") {
-        return jsonResponse(await handleReportDaily(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date")));
+        return await cachedApiJson(request, ctx, 20, () =>
+          handleReportDaily(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
+        );
       }
       if (path === "/api/report-daily/export" && method === "GET") {
         return await handleReportDailyExport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"));
       }
       if (path === "/api/report-daily/products" && method === "GET") {
-        return jsonResponse(await handleReportDailyProducts(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date")));
+        return await cachedApiJson(request, ctx, 20, () =>
+          handleReportDailyProducts(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
+        );
       }
       if (path === "/api/report-daily/products/export" && method === "GET") {
         return await handleReportDailyProductsExport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"));
       }
       if (path === "/api/analytics" && method === "GET") {
-        return jsonResponse(
-          await handleAnalytics(
+        return await cachedApiJson(request, ctx, 30, () =>
+          handleAnalytics(
             env.DB,
             url.searchParams.get("days") || 7,
             url.searchParams.get("from_date"),
@@ -202,7 +241,9 @@ export default {
         );
       }
       if (path === "/api/missing-report" && method === "GET") {
-        return jsonResponse(await handleMissingReport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date")));
+        return await cachedApiJson(request, ctx, 20, () =>
+          handleMissingReport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
+        );
       }
 
       if (path.startsWith("/api/")) {

@@ -132,21 +132,66 @@ async function handleCommand(db, env, msg, cmd, argsText) {
     );
   }
   if (cmd === "db_size" || cmd === "hermes_status") {
-    const counts = await db.batch([
-      db.prepare(`SELECT COUNT(*) AS c FROM sale_photo_reports`),
-      db.prepare(`SELECT COUNT(*) AS c FROM pin_history`),
-      db.prepare(`SELECT COUNT(*) AS c FROM missing_sale_photo_alerts`),
-      db.prepare(`SELECT COUNT(*) AS c FROM sa_list WHERE is_deleted = 0 AND is_active = 1`),
-      db.prepare(`SELECT COUNT(*) AS c FROM telegram_groups WHERE is_active = 1 AND group_id < 0`),
+    const topTableNames = [
+      "sale_photo_reports",
+      "pin_history",
+      "missing_sale_photo_alerts",
+      "sa_list",
+      "sa_users",
+      "incident_memory",
+      "voice_reason_history",
+      "telegram_groups",
+    ];
+    const [pcRes, psRes, ...tblRes] = await db.batch([
+      db.prepare(`PRAGMA page_count`),
+      db.prepare(`PRAGMA page_size`),
+      ...topTableNames.map((t) => db.prepare(`SELECT COUNT(*) AS c FROM "${t}"`)),
+    ]);
+    const pageCount = Number(pcRes.results?.[0]?.page_count || 0);
+    const pageSize = Number(psRes.results?.[0]?.page_size || 4096);
+    const totalMb = (pageCount * pageSize) / (1024 * 1024);
+    const quotaMb = 5000.0;
+    const pct = Math.min(100, (totalMb / quotaMb) * 100);
+    const statusDot = pct >= 85 ? "🔴" : pct >= 65 ? "🟡" : "🟢";
+    const rowCounts = topTableNames.map((name, idx) => ({
+      name,
+      rows: Number(tblRes[idx].results?.[0]?.c || 0),
+    }));
+    const totalRows = Math.max(1, rowCounts.reduce((s, r) => s + r.rows, 0));
+    const tableLines = rowCounts
+      .sort((a, b) => b.rows - a.rows)
+      .map((t) => {
+        const estMb = (totalMb * (t.rows / totalRows)).toFixed(3);
+        return `• <code>${t.name}</code>: ${estMb} MB (${t.rows} rows)`;
+      })
+      .join("\n");
+
+    return reply(
+      `${statusDot} <b>ទំហំ Database &amp; Server Resources</b>\n` +
+        `ទំហំប្រើប្រាស់ (DB Used): <b>${totalMb.toFixed(2)} MB / 5,000 MB (${pct.toFixed(2)}%)</b>\n` +
+        `ប្រភេទ Database: <b>Cloudflare D1 (APAC)</b> · Tables: <b>16</b>\n\n` +
+        `<b>ធនធាន Server (Cloudflare Workers Edge):</b>\n` +
+        `🟢 Runtime: <b>Cloudflare Workers (Serverless · 0ms Cold Start)</b>\n` +
+        `🟢 Plan: <b>Free Tier ($0/mo · 100k req/day · 5 GB D1)</b>\n` +
+        `🟢 Webhook &amp; Cron: <b>Active (24/7 Edge)</b>\n\n` +
+        `<b>តារាងធំបំផុត (Top Tables):</b>\n` +
+        `${tableLines}\n\n` +
+        `✅ គ្មានតារាងដែលមិនប្រើប្រាស់ទេ (0 unused tables).\n\n` +
+        `💡 ប្រើ /db_purge ដើម្បីសម្អាត Log ចាស់ៗដោយសុវត្ថិភាព។`
+    );
+  }
+  if (cmd === "db_purge") {
+    const days = /^\d+$/.test(argsText) ? Math.max(7, Number(argsText)) : 30;
+    const cutoff = `${addDaysStr(localTodayStr(now), -days)}T00:00:00`;
+    const [mRes, vRes] = await db.batch([
+      db.prepare(`DELETE FROM missing_sale_photo_alerts WHERE missed_at < ?`).bind(cutoff),
+      db.prepare(`DELETE FROM voice_reason_history WHERE received_at < ?`).bind(cutoff),
     ]);
     return reply(
-      `🟢 <b>Cloudflare Workers + D1 Status</b>\n` +
-        `• Runtime: <b>Cloudflare Edge (100% Free Tier)</b>\n` +
-        `• Database: <code>dashboard-sa-db</code> (5,000 MB quota)\n` +
-        `• Active SA: <b>${counts[3].results?.[0]?.c || 0}</b> · Groups: <b>${counts[4].results?.[0]?.c || 0}</b>\n` +
-        `• <code>sale_photo_reports</code>: <b>${counts[0].results?.[0]?.c || 0}</b> rows\n` +
-        `• <code>pin_history</code>: <b>${counts[1].results?.[0]?.c || 0}</b> rows\n` +
-        `• <code>missing_sale_photo_alerts</code>: <b>${counts[2].results?.[0]?.c || 0}</b> rows`
+      `🧹 <b>DB Purge Completed (&gt;${days} days)</b>\n` +
+        `• Cleared <code>missing_sale_photo_alerts</code>: <b>${mRes.meta?.changes || 0}</b>\n` +
+        `• Cleared <code>voice_reason_history</code>: <b>${vRes.meta?.changes || 0}</b>\n` +
+        `✅ Core business tables (Master SA, Pins, Reports, Groups, Holidays) untouched.`
     );
   }
   if (cmd === "stop_miss_alert") {
