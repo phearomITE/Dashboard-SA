@@ -238,6 +238,43 @@ async function handleCommand(db, env, msg, cmd, argsText) {
   return null;
 }
 
+async function sendHermesAlert(db, env, component, errMsg) {
+  try {
+    const nowIso = formatLocalISO();
+    const msg = String(errMsg || "").slice(0, 500);
+    await db
+      .prepare(
+        `INSERT INTO incident_memory (error_signature, component, severity, symptoms, root_cause, playbook_name, resolution_steps, status, occurrence_count, auto_healed, recovery_seconds, verified_checks, detected_at)
+         VALUES (?, ?, 'error', ?, 'Cloudflare Worker runtime exception', 'escalate_unknown', 'Logged to D1 incident_memory & alerted SA_Controll', 'escalated', 1, 0, 0, 0, ?)`
+      )
+      .bind(`cf:${component}:${msg.slice(0, 60)}`, component, msg, nowIso)
+      .run()
+      .catch(() => {});
+
+    const prefs = await db
+      .prepare(`SELECT hermes_enabled, controller_alert_group_id, hermes_error_topic_id FROM monitoring_preferences WHERE id = 1`)
+      .first();
+    if (prefs && prefs.hermes_enabled === 0) return;
+    const chatId = prefs?.controller_alert_group_id || -1004464440125;
+    const topicId = prefs?.hermes_error_topic_id || 2300;
+    await tgCall(env, "sendMessage", {
+      chat_id: chatId,
+      message_thread_id: topicId,
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+      text:
+        `🔴 <b>ប្រព័ន្ធរកឃើញបញ្ហា · Hermes AI (Cloudflare)</b>\n` +
+        `ផ្នែក (Component): <code>${component}</code>\n` +
+        `ម៉ោង (Time): <code>${nowIso.replace("T", " ")}</code>\n` +
+        `រោគសញ្ញា (Error): <code>${msg.replace(/[<>&]/g, " ")}</code>`,
+    });
+  } catch {
+    // Never throw inside error reporter
+  }
+}
+
+export { sendHermesAlert };
+
 export async function handleTelegramWebhook(request, db, env) {
   if (env.TELEGRAM_WEBHOOK_SECRET) {
     const hdr = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";

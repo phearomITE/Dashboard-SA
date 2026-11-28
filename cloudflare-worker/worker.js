@@ -15,7 +15,7 @@ import {
 } from "./api_reports.js";
 import { handleCrudMutation, handleProfilePhoto, handleWorkspace } from "./api_workspace.js";
 import { jsonResponse } from "./helpers.js";
-import { handleCronScheduled, handleTelegramWebhook } from "./telegram_bot.js";
+import { handleCronScheduled, handleTelegramWebhook, sendHermesAlert } from "./telegram_bot.js";
 
 const ALL_TABLES = [
   "applied_sa_masters",
@@ -183,14 +183,14 @@ export default {
         return jsonResponse({ preview: false, auth_required: false });
       }
       if (path === "/api/workspace" && method === "GET") {
-        return await cachedApiJson(request, ctx, 20, () => handleWorkspace(env.DB));
+        return await cachedApiJson(request, ctx, 60, () => handleWorkspace(env.DB));
       }
       if (path.startsWith("/api/profile-photo/") && method === "GET") {
         const tid = path.slice("/api/profile-photo/".length);
         return await handleProfilePhoto(tid, env, ctx, request.url);
       }
       if (path === "/api/live-map" && method === "GET") {
-        return await cachedApiJson(request, ctx, 20, () =>
+        return await cachedApiJson(request, ctx, 45, () =>
           handleLiveMap(env.DB, url.searchParams.get("day"), url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }
@@ -202,7 +202,7 @@ export default {
         return jsonResponse(await handleRoadRoute(body));
       }
       if (path === "/api/report-daily" && method === "GET") {
-        return await cachedApiJson(request, ctx, 20, () =>
+        return await cachedApiJson(request, ctx, 60, () =>
           handleReportDaily(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }
@@ -210,7 +210,7 @@ export default {
         return await handleReportDailyExport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"));
       }
       if (path === "/api/report-daily/products" && method === "GET") {
-        return await cachedApiJson(request, ctx, 20, () =>
+        return await cachedApiJson(request, ctx, 60, () =>
           handleReportDailyProducts(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }
@@ -218,7 +218,7 @@ export default {
         return await handleReportDailyProductsExport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"));
       }
       if (path === "/api/analytics" && method === "GET") {
-        return await cachedApiJson(request, ctx, 30, () =>
+        return await cachedApiJson(request, ctx, 60, () =>
           handleAnalytics(
             env.DB,
             url.searchParams.get("days") || 7,
@@ -241,7 +241,7 @@ export default {
         );
       }
       if (path === "/api/missing-report" && method === "GET") {
-        return await cachedApiJson(request, ctx, 20, () =>
+        return await cachedApiJson(request, ctx, 60, () =>
           handleMissingReport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }
@@ -262,11 +262,16 @@ export default {
 
       return new Response("Not Found", { status: 404 });
     } catch (err) {
+      ctx.waitUntil(sendHermesAlert(env.DB, env, path.startsWith("/telegram") ? "telegram" : "dashboard_api", err?.stack || err?.message || String(err)));
       return jsonResponse({ detail: String(err?.message || err) }, 500);
     }
   },
 
   async scheduled(_controller, env, ctx) {
-    ctx.waitUntil(handleCronScheduled(env.DB, env));
+    ctx.waitUntil(
+      handleCronScheduled(env.DB, env).catch((err) =>
+        sendHermesAlert(env.DB, env, "cron_scheduler", err?.stack || err?.message || String(err))
+      )
+    );
   },
 };
