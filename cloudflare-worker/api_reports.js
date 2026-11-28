@@ -70,7 +70,7 @@ export async function handleReportDaily(db, fromDate, toDate) {
     db.prepare(
       `SELECT telegram_user_id, name, group_name, region, dealer, province, district, commune
        FROM pin_history
-       WHERE group_id < 0 AND COALESCE(event_at, pinned_at) >= ? AND COALESCE(event_at, pinned_at) < ?`
+       WHERE group_id < 0 AND pinned_at >= ? AND pinned_at < ?`
     ).bind(startIso, endIso),
     db.prepare(
       `SELECT id, telegram_user_id, name, group_id, group_name, submitted_at, media_group_id, caption
@@ -461,8 +461,8 @@ export async function handleReportDailyProducts(db, fromDate, toDate) {
     db.prepare(
       `SELECT telegram_user_id, COALESCE(event_at, pinned_at) AS ts, province, district, commune
        FROM pin_history
-       WHERE group_id < 0 AND COALESCE(event_at, pinned_at) >= ? AND COALESCE(event_at, pinned_at) < ?
-       ORDER BY ts ASC`
+       WHERE group_id < 0 AND pinned_at >= ? AND pinned_at < ?
+       ORDER BY pinned_at ASC`
     ).bind(startIso, endIso),
     db.prepare(
       `SELECT id, telegram_user_id, group_id, group_name, name, caption, media_group_id, submitted_at
@@ -635,8 +635,8 @@ export async function handleLiveMap(db, day, fromDate, toDate) {
               COALESCE(event_at, pinned_at) AS at, outlet_name, reported_employee_id,
               region, dealer, province, district, commune, leg_km
        FROM pin_history
-       WHERE group_id < 0 AND COALESCE(event_at, pinned_at) >= ? AND COALESCE(event_at, pinned_at) < ?
-       ORDER BY at ASC, id ASC`
+       WHERE group_id < 0 AND pinned_at >= ? AND pinned_at < ?
+       ORDER BY pinned_at ASC, id ASC`
     ).bind(startIso, endIso),
     db.prepare(`SELECT region, dealer, lat, lon FROM dealer_locations ORDER BY region, dealer`),
     db.prepare(`SELECT telegram_user_id, employee_id, name, username, region, dealer, position FROM sa_list WHERE is_deleted = 0 AND is_active = 1`),

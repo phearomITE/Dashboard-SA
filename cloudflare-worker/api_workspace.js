@@ -42,7 +42,7 @@ export async function handleWorkspace(db) {
     db.prepare(`SELECT * FROM incident_memory ORDER BY detected_at DESC, id DESC LIMIT 50`),
     db.prepare(
       `SELECT DISTINCT telegram_user_id AS tid FROM pin_history
-       WHERE group_id < 0 AND COALESCE(event_at, pinned_at) >= ? AND COALESCE(event_at, pinned_at) < ?`
+       WHERE group_id < 0 AND pinned_at >= ? AND pinned_at < ?`
     ).bind(todayStart, todayEnd),
     db.prepare(
       `SELECT DISTINCT telegram_user_id AS tid FROM sale_photo_reports
