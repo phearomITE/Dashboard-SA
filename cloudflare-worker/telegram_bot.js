@@ -150,8 +150,58 @@ async function handleCommand(db, env, msg, cmd, argsText) {
       rows: Number(tblRes[idx]?.results?.[0]?.c || 0),
     }));
     const totalRows = Math.max(1, rowCounts.reduce((s, r) => s + r.rows, 0));
-    const totalMb = sizeAfterBytes > 0 ? sizeAfterBytes / (1024 * 1024) : (totalRows * 0.00095);
+    let totalMb = sizeAfterBytes > 0 ? sizeAfterBytes / (1024 * 1024) : (totalRows * 0.00095);
     const quotaMb = 5000.0;
+
+    // Optional live Cloudflare GraphQL D1 daily usage (Rows read, Rows written, Storage)
+    let rowsReadStr = "— / 5M";
+    let rowsWrittenStr = "— / 100k";
+    let meteredStr = "—";
+    if (env.CF_API_TOKEN && env.CF_ACCOUNT_ID) {
+      try {
+        const utcToday = new Date().toISOString().slice(0, 10);
+        const gql = `query($acc: String!, $db: String!, $d: Date!) {
+          viewer {
+            accounts(filter: { accountTag: $acc }) {
+              d1AnalyticsAdaptiveGroups(limit: 1, filter: { databaseId: $db, date: $d }) {
+                sum { rowsRead rowsWritten }
+              }
+              d1StorageAdaptiveGroups(limit: 1, filter: { databaseId: $db }, orderBy: [datetime_DESC]) {
+                max { databaseSizeBytes }
+              }
+            }
+          }
+        }`;
+        const gResp = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${env.CF_API_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            query: gql,
+            variables: { acc: env.CF_ACCOUNT_ID, db: env.CF_D1_ID || "1fcc3e84-c6a4-4fb5-b5f4-952aeecea7d2", d: utcToday },
+          }),
+        });
+        const gJson = await gResp.json().catch(() => null);
+        const accData = gJson?.data?.viewer?.accounts?.[0];
+        const sum = accData?.d1AnalyticsAdaptiveGroups?.[0]?.sum;
+        const st = accData?.d1StorageAdaptiveGroups?.[0]?.max;
+        if (sum) {
+          const rr = Number(sum.rowsRead || 0);
+          const rw = Number(sum.rowsWritten || 0);
+          rowsReadStr = `${rr >= 1e6 ? (rr / 1e6).toFixed(2) + "M" : rr >= 1e3 ? (rr / 1e3).toFixed(2) + "k" : rr} / 5M`;
+          rowsWrittenStr = `${rw >= 1e3 ? (rw / 1e3).toFixed(2) + "k" : rw} / 100k`;
+        }
+        if (st?.databaseSizeBytes) {
+          totalMb = Number(st.databaseSizeBytes) / (1024 * 1024);
+          meteredStr = `${(totalMb * 4.16).toFixed(2)} kB-mo`;
+        }
+      } catch {
+        // Ignore GraphQL errors and use D1 meta fallback
+      }
+    }
+
     const pct = Math.min(100, (totalMb / quotaMb) * 100);
     const statusDot = pct >= 85 ? "🔴" : pct >= 65 ? "🟡" : "🟢";
     const tableLines = rowCounts
@@ -164,8 +214,14 @@ async function handleCommand(db, env, msg, cmd, argsText) {
 
     return reply(
       `${statusDot} <b>ទំហំ Database &amp; Server Resources</b>\n` +
-        `ទំហំប្រើប្រាស់ (DB Used): <b>${totalMb.toFixed(2)} MB / 5,000 MB (${pct.toFixed(2)}%)</b>\n` +
+        `ទំហំប្រើប្រាស់ (DB Used): <b>${totalMb.toFixed(2)} MB / 5 GB (${pct.toFixed(2)}%)</b>\n` +
         `ប្រភេទ Database: <b>Cloudflare D1 (APAC)</b> · Tables: <b>16</b>\n\n` +
+        `<b>📊 Cloudflare D1 Usage (Daily Free Tier):</b>\n` +
+        `• Total databases: <b>1 / 10</b>\n` +
+        `• Rows read: <b>${rowsReadStr}</b>\n` +
+        `• Rows written: <b>${rowsWrittenStr}</b>\n` +
+        `• Total storage: <b>${totalMb.toFixed(2)} MB / 5 GB</b>\n` +
+        `• Metered storage: <b>${meteredStr}</b>\n\n` +
         `<b>ធនធាន Server (Cloudflare Workers Edge):</b>\n` +
         `🟢 Runtime: <b>Cloudflare Workers (Serverless · 0ms Cold Start)</b>\n` +
         `🟢 Plan: <b>Free Tier ($0/mo · 100k req/day · 5 GB D1)</b>\n` +
