@@ -133,6 +133,8 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
     APP_HEALTH_URL: str = "https://dashboard-sa-ordf.onrender.com/healthz"
+    CF_D1_SYNC_URL: str = "https://dashboard-sa.dashboard-sa-kh.workers.dev"
+    CF_D1_SYNC_SECRET: str = ""
 
     # Ignore legacy .env keys from earlier releases and accept UTF-8 files
     # safely after Windows PowerShell rewrites them.

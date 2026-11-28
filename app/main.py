@@ -377,6 +377,26 @@ def start_scheduler(app: Application) -> AsyncIOScheduler:
         )
         logger.info("Scheduled daily 23:00 Telethon history recovery (06:00-23:00, all groups).")
 
+    if settings.CF_D1_SYNC_SECRET:
+        async def _sync_cloudflare_d1_job() -> None:
+            from scripts.sync_to_cloudflare_d1 import sync_all_tables_to_d1
+            try:
+                summary = await asyncio.to_thread(sync_all_tables_to_d1)
+                logger.info("Cloudflare D1 nightly sync complete: %s total rows.", sum(summary.values()))
+            except Exception:
+                logger.exception("Cloudflare D1 nightly sync failed")
+
+        scheduler.add_job(
+            _sync_cloudflare_d1_job,
+            trigger=CronTrigger(hour=23, minute=15, timezone=settings.APP_TIMEZONE),
+            id="cloudflare_d1_nightly_sync",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=600,
+        )
+        logger.info("Scheduled daily 23:15 Cloudflare D1 sync (dashboard-sa-db).")
+
     from app.ops.hermes_agent import hermes_agent
     hermes_agent.attach_bot(app.bot)
     if settings.HERMES_ENABLED:
