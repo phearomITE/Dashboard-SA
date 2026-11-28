@@ -142,22 +142,18 @@ async function handleCommand(db, env, msg, cmd, argsText) {
       "voice_reason_history",
       "telegram_groups",
     ];
-    const [pcRes, psRes, ...tblRes] = await db.batch([
-      db.prepare(`PRAGMA page_count`),
-      db.prepare(`PRAGMA page_size`),
-      ...topTableNames.map((t) => db.prepare(`SELECT COUNT(*) AS c FROM "${t}"`)),
-    ]);
-    const pageCount = Number(pcRes.results?.[0]?.page_count || 0);
-    const pageSize = Number(psRes.results?.[0]?.page_size || 4096);
-    const totalMb = (pageCount * pageSize) / (1024 * 1024);
+    const tblRes = await db.batch(topTableNames.map((t) => db.prepare(`SELECT COUNT(*) AS c FROM "${t}"`)));
+    // Cloudflare D1 provides exact database size in bytes via result.meta.size_after (PRAGMA is blocked on D1)
+    const sizeAfterBytes = Number(tblRes[0]?.meta?.size_after || 0);
+    const rowCounts = topTableNames.map((name, idx) => ({
+      name,
+      rows: Number(tblRes[idx]?.results?.[0]?.c || 0),
+    }));
+    const totalRows = Math.max(1, rowCounts.reduce((s, r) => s + r.rows, 0));
+    const totalMb = sizeAfterBytes > 0 ? sizeAfterBytes / (1024 * 1024) : (totalRows * 0.00095);
     const quotaMb = 5000.0;
     const pct = Math.min(100, (totalMb / quotaMb) * 100);
     const statusDot = pct >= 85 ? "🔴" : pct >= 65 ? "🟡" : "🟢";
-    const rowCounts = topTableNames.map((name, idx) => ({
-      name,
-      rows: Number(tblRes[idx].results?.[0]?.c || 0),
-    }));
-    const totalRows = Math.max(1, rowCounts.reduce((s, r) => s + r.rows, 0));
     const tableLines = rowCounts
       .sort((a, b) => b.rows - a.rows)
       .map((t) => {
