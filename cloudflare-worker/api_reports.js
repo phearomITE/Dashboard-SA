@@ -1,0 +1,1037 @@
+// cloudflare-worker/api_reports.js
+// Native Cloudflare D1 implementations for Report Daily, Performance Product, Live Map, Analytics, Activity & Miss Report.
+
+import {
+  PERFORMANCE_PRODUCTS,
+  REPORT_DAILY_DEALERS,
+  REPORT_DAILY_REGIONS,
+  REPORT_DAILY_SKUS,
+  addDaysStr,
+  buildExcelXml,
+  cleanNum,
+  extractProductQuantities,
+  extractPurchasedSkus,
+  formatLocalISO,
+  groupCodeFromName,
+  haversineKm,
+  localNowDate,
+  localTodayStr,
+  normalizeSalesType,
+  positionBucket,
+  regionFromGroup,
+  reportDetails,
+} from "./helpers.js";
+
+const REGION_INDEX = Object.fromEntries(REPORT_DAILY_REGIONS.map((r, i) => [r, i]));
+
+function emptyBucket(region, dealer = null) {
+  const row = {
+    region,
+    total_all_sa: 0,
+    sa: 0,
+    sa_ws: 0,
+    commando: 0,
+    sa_leader: 0,
+    al: 0,
+    active: 0,
+    district: 0,
+    commune: 0,
+    outlets_visit: 0,
+    avg_outlets_visit: 0,
+    skus: Object.fromEntries(REPORT_DAILY_SKUS.map((s) => [s, 0])),
+  };
+  if (dealer !== null) row.dealer = dealer;
+  return row;
+}
+
+function clampDateRange(fromDate, toDate) {
+  const now = localNowDate();
+  const today = localTodayStr(now);
+  let f = fromDate || toDate || today;
+  let t = toDate || fromDate || today;
+  if (t < f) [f, t] = [t, f];
+  return { now, today, startDay: f, endDay: t, startIso: `${f}T00:00:00`, endIso: `${addDaysStr(t, 1)}T00:00:00` };
+}
+
+export async function handleReportDaily(db, fromDate, toDate) {
+  const { now, today, startDay, endDay, startIso, endIso } = clampDateRange(fromDate, toDate);
+  const autoAl = endDay < today || (endDay === today && now.getUTCHours() >= 16);
+
+  const [rosterRes, dealerLocRes, alRes, pinsRes, reportsRes] = await db.batch([
+    db.prepare(
+      `SELECT id, employee_id, name, region, dealer, telegram_user_id, position
+       FROM sa_list WHERE is_deleted = 0 AND is_active = 1`
+    ),
+    db.prepare(`SELECT region, dealer FROM dealer_locations`),
+    db.prepare(
+      `SELECT telegram_user_id, group_name, region, dealer, alert_pause_start, alert_paused_until, updated_at, created_at
+       FROM sa_users WHERE group_id < 0 AND alert_paused_until IS NOT NULL AND alert_paused_until >= ?`
+    ).bind(startIso),
+    db.prepare(
+      `SELECT telegram_user_id, name, group_name, region, dealer, province, district, commune
+       FROM pin_history
+       WHERE group_id < 0 AND COALESCE(event_at, pinned_at) >= ? AND COALESCE(event_at, pinned_at) < ?`
+    ).bind(startIso, endIso),
+    db.prepare(
+      `SELECT id, telegram_user_id, name, group_id, group_name, submitted_at, media_group_id, caption
+       FROM sale_photo_reports
+       WHERE group_id < 0 AND submitted_at >= ? AND submitted_at < ?
+       ORDER BY submitted_at ASC, id ASC`
+    ).bind(startIso, endIso),
+  ]);
+
+  const regionBuckets = Object.fromEntries(REPORT_DAILY_REGIONS.map((r) => [r, emptyBucket(r)]));
+  const dealerKeys = [...REPORT_DAILY_DEALERS];
+  const dealerBuckets = {};
+  for (const [r, d] of dealerKeys) dealerBuckets[`${r}|${d}`] = emptyBucket(r, d);
+
+  for (const d of dealerLocRes.results || []) {
+    const reg = String(d.region || "").trim().toUpperCase();
+    const dlr = String(d.dealer || "").trim().toUpperCase();
+    const k = `${reg}|${dlr}`;
+    if (regionBuckets[reg] && dlr && !dealerBuckets[k]) {
+      dealerKeys.push([reg, dlr]);
+      dealerBuckets[k] = emptyBucket(reg, dlr);
+    }
+  }
+
+  const ensureDealer = (reg, dlr) => {
+    if (!regionBuckets[reg] || !dlr) return null;
+    const k = `${reg}|${dlr}`;
+    if (!dealerBuckets[k]) {
+      dealerKeys.push([reg, dlr]);
+      dealerBuckets[k] = emptyBucket(reg, dlr);
+    }
+    return k;
+  };
+
+  const rosterScopeByTid = new Map();
+  const saProfiles = new Map();
+  const saKeyByTid = new Map();
+
+  for (const r of rosterRes.results || []) {
+    const reg = String(r.region || "").trim().toUpperCase();
+    const dlr = String(r.dealer || "").trim().toUpperCase();
+    const tid = Number(r.telegram_user_id || 0);
+    if (tid > 0 && regionBuckets[reg]) rosterScopeByTid.set(tid, [reg, dlr]);
+    const bKey = positionBucket(r.position);
+    if (regionBuckets[reg]) regionBuckets[reg][bKey] += 1;
+    const dk = ensureDealer(reg, dlr);
+    if (dk) dealerBuckets[dk][bKey] += 1;
+
+    const saK = tid > 0 ? `tid:${tid}` : `roster:${r.id}`;
+    if (!saProfiles.has(saK)) {
+      saProfiles.set(saK, {
+        key: saK,
+        telegram_id: tid > 0 ? String(tid) : "",
+        employee_id: String(r.employee_id || "").trim(),
+        name: String(r.name || "").trim() || (tid > 0 ? String(tid) : `SA #${r.id}`),
+        region: reg,
+        dealer: dlr,
+        position: String(r.position || "SA").trim(),
+        pins: 0,
+        skus: Object.fromEntries(REPORT_DAILY_SKUS.map((s) => [s, 0])),
+      });
+    }
+    if (tid > 0) saKeyByTid.set(tid, saK);
+  }
+
+  const ensureSa = (tid, name, reg, dlr) => {
+    if (!tid || tid <= 0) return null;
+    let saK = saKeyByTid.get(tid);
+    if (!saK) {
+      saK = `tid:${tid}`;
+      saKeyByTid.set(tid, saK);
+      saProfiles.set(saK, {
+        key: saK,
+        telegram_id: String(tid),
+        employee_id: "",
+        name: String(name || "").trim() || String(tid),
+        region: reg,
+        dealer: dlr,
+        position: "SA",
+        pins: 0,
+        skus: Object.fromEntries(REPORT_DAILY_SKUS.map((s) => [s, 0])),
+      });
+    }
+    return saK;
+  };
+
+  const alTidsRegion = new Map();
+  const alTidsDealer = new Map();
+  const manualAlTids = new Set();
+  for (const u of alRes.results || []) {
+    const pStart = u.alert_pause_start || u.updated_at || u.created_at || "";
+    if (pStart && pStart >= endIso) continue;
+    const tid = Number(u.telegram_user_id || 0);
+    if (tid <= 0) continue;
+    const fb = rosterScopeByTid.get(tid) || ["", ""];
+    const code = groupCodeFromName(u.group_name);
+    const reg = String(u.region || fb[0] || regionFromGroup(u.group_name) || (code ? code.split("-")[0] : "")).trim().toUpperCase();
+    const dlr = String(u.dealer || fb[1] || (code && code.includes("-") ? code.split("-")[1] : "")).trim().toUpperCase();
+    if (regionBuckets[reg]) {
+      if (!alTidsRegion.has(reg)) alTidsRegion.set(reg, new Set());
+      alTidsRegion.get(reg).add(tid);
+      manualAlTids.add(tid);
+    }
+    const dk = ensureDealer(reg, dlr);
+    if (dk) {
+      if (!alTidsDealer.has(dk)) alTidsDealer.set(dk, new Set());
+      alTidsDealer.get(dk).add(tid);
+    }
+  }
+
+  const addSet = (map, k, v) => {
+    let s = map.get(k);
+    if (!s) {
+      s = new Set();
+      map.set(k, s);
+    }
+    s.add(v);
+  };
+
+  const activeTidsRegion = new Map();
+  const activeTidsDealer = new Map();
+  const districtsRegion = new Map();
+  const districtsDealer = new Map();
+  const communesRegion = new Map();
+  const communesDealer = new Map();
+  const districtsSa = new Map();
+  const communesSa = new Map();
+  const reportedOutletsRegion = new Map();
+  const reportedOutletsDealer = new Map();
+  const reportedOutletsSa = new Map();
+
+  for (const p of pinsRes.results || []) {
+    const tid = Number(p.telegram_user_id || 0);
+    const fb = rosterScopeByTid.get(tid) || ["", ""];
+    const code = groupCodeFromName(p.group_name);
+    const reg = String(p.region || fb[0] || regionFromGroup(p.group_name) || (code ? code.split("-")[0] : "")).trim().toUpperCase();
+    const dlr = String(p.dealer || fb[1] || (code && code.includes("-") ? code.split("-")[1] : "")).trim().toUpperCase();
+    const prov = String(p.province || "").trim();
+    const dist = String(p.district || "").trim();
+    const comm = String(p.commune || "").trim();
+    if (regionBuckets[reg]) {
+      regionBuckets[reg].outlets_visit += 1;
+      if (tid > 0) addSet(activeTidsRegion, reg, tid);
+      if (dist) addSet(districtsRegion, reg, `${prov}|${dist}`);
+      if (comm) addSet(communesRegion, reg, `${prov}|${dist}|${comm}`);
+    }
+    const dk = ensureDealer(reg, dlr);
+    if (dk) {
+      dealerBuckets[dk].outlets_visit += 1;
+      if (tid > 0) addSet(activeTidsDealer, dk, tid);
+      if (dist) addSet(districtsDealer, dk, `${prov}|${dist}`);
+      if (comm) addSet(communesDealer, dk, `${prov}|${dist}|${comm}`);
+    }
+    const saK = ensureSa(tid, p.name, reg, dlr);
+    if (saK) {
+      saProfiles.get(saK).pins += 1;
+      if (dist) addSet(districtsSa, saK, `${prov}|${dist}`);
+      if (comm) addSet(communesSa, saK, `${prov}|${dist}|${comm}`);
+    }
+  }
+
+  const seenOutletSkus = new Map();
+  for (const rep of reportsRes.results || []) {
+    const tid = Number(rep.telegram_user_id || 0);
+    const fb = rosterScopeByTid.get(tid) || ["", ""];
+    const code = groupCodeFromName(rep.group_name);
+    const reg = String(fb[0] || regionFromGroup(rep.group_name) || (code ? code.split("-")[0] : "")).trim().toUpperCase();
+    const dlr = String(fb[1] || (code && code.includes("-") ? code.split("-")[1] : "")).trim().toUpperCase();
+    const dayStr = String(rep.submitted_at || "").slice(0, 10).replaceAll("-", "");
+    const outletName = String(reportDetails(rep.caption)["outlet name"] || "").trim().toLowerCase().replace(/\s+/g, " ");
+    let dedupKey;
+    if (outletName) {
+      dedupKey = `outlet|${tid}|${rep.group_id}|${dayStr}|${outletName}`;
+    } else if (rep.media_group_id) {
+      dedupKey = `mg|${tid}|${rep.group_id}|${rep.media_group_id}`;
+    } else {
+      const mb = String(rep.submitted_at || "").slice(0, 16);
+      dedupKey = `cap|${tid}|${rep.group_id}|${mb}|${String(rep.caption || "").trim().slice(0, 120)}`;
+    }
+    const skus = extractPurchasedSkus(rep.caption);
+    const saK = outletName || skus.size ? ensureSa(tid, rep.name, reg, dlr) : null;
+    if (outletName || skus.size) {
+      if (regionBuckets[reg]) {
+        addSet(reportedOutletsRegion, reg, dedupKey);
+        if (tid > 0) addSet(activeTidsRegion, reg, tid);
+      }
+      const dk = ensureDealer(reg, dlr);
+      if (dk) {
+        addSet(reportedOutletsDealer, dk, dedupKey);
+        if (tid > 0) addSet(activeTidsDealer, dk, tid);
+      }
+      if (saK) addSet(reportedOutletsSa, saK, dedupKey);
+    }
+    if (!skus.size) continue;
+    let seen = seenOutletSkus.get(dedupKey);
+    if (!seen) {
+      seen = new Set();
+      seenOutletSkus.set(dedupKey, seen);
+    }
+    const dk = ensureDealer(reg, dlr);
+    for (const sku of skus) {
+      if (seen.has(sku)) continue;
+      seen.add(sku);
+      if (regionBuckets[reg]) regionBuckets[reg].skus[sku] += 1;
+      if (dk) dealerBuckets[dk].skus[sku] += 1;
+      if (saK) saProfiles.get(saK).skus[sku] += 1;
+    }
+  }
+
+  const allDistricts = new Set();
+  const allCommunes = new Set();
+  const allActive = new Set();
+  const allAl = new Set();
+  const regionsOut = [];
+  for (const reg of REPORT_DAILY_REGIONS) {
+    const row = regionBuckets[reg];
+    row.total_all_sa = row.sa + row.sa_ws + row.commando + row.sa_leader;
+    row.active = activeTidsRegion.get(reg)?.size || 0;
+    row.al = autoAl ? Math.max(0, row.total_all_sa - row.active) : alTidsRegion.get(reg)?.size || 0;
+    row.district = districtsRegion.get(reg)?.size || 0;
+    row.commune = communesRegion.get(reg)?.size || 0;
+    row.outlets_visit = Math.max(row.outlets_visit, reportedOutletsRegion.get(reg)?.size || 0);
+    row.avg_outlets_visit = row.active > 0 ? Math.round(row.outlets_visit / row.active) : 0;
+    regionsOut.push(row);
+    for (const x of districtsRegion.get(reg) || []) allDistricts.add(x);
+    for (const x of communesRegion.get(reg) || []) allCommunes.add(x);
+    for (const x of activeTidsRegion.get(reg) || []) allActive.add(x);
+    for (const x of alTidsRegion.get(reg) || []) allAl.add(x);
+  }
+
+  const regionsTotal = emptyBucket("Grand Total");
+  for (const row of regionsOut) {
+    for (const f of ["total_all_sa", "sa", "sa_ws", "commando", "sa_leader", "outlets_visit"]) regionsTotal[f] += row[f];
+    for (const sku of REPORT_DAILY_SKUS) regionsTotal.skus[sku] += row.skus[sku];
+  }
+  regionsTotal.active = allActive.size;
+  regionsTotal.al = autoAl ? Math.max(0, regionsTotal.total_all_sa - regionsTotal.active) : allAl.size;
+  regionsTotal.district = allDistricts.size;
+  regionsTotal.commune = allCommunes.size;
+  regionsTotal.avg_outlets_visit = regionsOut.reduce((s, r) => s + Math.round(r.avg_outlets_visit), 0);
+
+  dealerKeys.sort((a, b) => (REGION_INDEX[a[0]] ?? 99) - (REGION_INDEX[b[0]] ?? 99) || a[1].localeCompare(b[1]));
+  const dealersOut = [];
+  for (const [r, d] of dealerKeys) {
+    const dk = `${r}|${d}`;
+    const row = dealerBuckets[dk];
+    row.total_all_sa = row.sa + row.sa_ws + row.commando + row.sa_leader;
+    row.active = activeTidsDealer.get(dk)?.size || 0;
+    row.al = autoAl ? Math.max(0, row.total_all_sa - row.active) : alTidsDealer.get(dk)?.size || 0;
+    row.district = districtsDealer.get(dk)?.size || 0;
+    row.commune = communesDealer.get(dk)?.size || 0;
+    row.outlets_visit = Math.max(row.outlets_visit, reportedOutletsDealer.get(dk)?.size || 0);
+    row.avg_outlets_visit = row.active > 0 ? Math.round(row.outlets_visit / row.active) : 0;
+    dealersOut.push(row);
+  }
+
+  const dealersTotal = emptyBucket("Grand Total", "");
+  for (const row of dealersOut) {
+    for (const f of ["total_all_sa", "sa", "sa_ws", "commando", "sa_leader", "outlets_visit"]) dealersTotal[f] += row[f];
+    for (const sku of REPORT_DAILY_SKUS) dealersTotal.skus[sku] += row.skus[sku];
+  }
+  dealersTotal.active = allActive.size;
+  dealersTotal.al = autoAl ? Math.max(0, dealersTotal.total_all_sa - dealersTotal.active) : allAl.size;
+  dealersTotal.district = allDistricts.size;
+  dealersTotal.commune = allCommunes.size;
+  dealersTotal.avg_outlets_visit = dealersOut.reduce((s, r) => s + Math.round(r.avg_outlets_visit), 0);
+
+  const individualsOut = [];
+  for (const [saK, prof] of saProfiles.entries()) {
+    const visits = Math.max(prof.pins, reportedOutletsSa.get(saK)?.size || 0);
+    const tidInt = /^\d+$/.test(prof.telegram_id) ? Number(prof.telegram_id) : 0;
+    const status = visits > 0 ? "Active" : autoAl || (tidInt > 0 && manualAlTids.has(tidInt)) ? "AL" : "Inactive";
+    const totalSku = REPORT_DAILY_SKUS.reduce((s, k) => s + (prof.skus[k] || 0), 0);
+    individualsOut.push({
+      key: saK,
+      telegram_id: prof.telegram_id,
+      employee_id: prof.employee_id,
+      name: prof.name,
+      region: prof.region,
+      dealer: prof.dealer,
+      position: prof.position,
+      status,
+      district: districtsSa.get(saK)?.size || 0,
+      commune: communesSa.get(saK)?.size || 0,
+      outlets_visit: visits,
+      total_sku: totalSku,
+      skus: prof.skus,
+    });
+  }
+  individualsOut.sort(
+    (a, b) =>
+      b.outlets_visit - a.outlets_visit ||
+      b.total_sku - a.total_sku ||
+      (REGION_INDEX[a.region] ?? 99) - (REGION_INDEX[b.region] ?? 99) ||
+      a.dealer.localeCompare(b.dealer) ||
+      a.name.localeCompare(b.name)
+  );
+  const individualsTotal = {
+    region: "Grand Total",
+    dealer: "",
+    employee_id: "",
+    name: `${individualsOut.length} SA`,
+    position: "",
+    status: `${individualsOut.filter((r) => r.status === "Active").length} Active`,
+    sa_count: individualsOut.length,
+    active_count: individualsOut.filter((r) => r.status === "Active").length,
+    al_count: individualsOut.filter((r) => r.status === "AL").length,
+    district: allDistricts.size,
+    commune: allCommunes.size,
+    outlets_visit: individualsOut.reduce((s, r) => s + r.outlets_visit, 0),
+    total_sku: individualsOut.reduce((s, r) => s + r.total_sku, 0),
+    skus: Object.fromEntries(REPORT_DAILY_SKUS.map((sku) => [sku, individualsOut.reduce((s, r) => s + (r.skus[sku] || 0), 0)])),
+  };
+
+  return {
+    now: formatLocalISO(now),
+    auto_al: autoAl,
+    from_date: startDay,
+    to_date: endDay,
+    dealer_count: dealersOut.length,
+    region_count: regionsOut.length,
+    skus: REPORT_DAILY_SKUS,
+    regions: regionsOut,
+    regions_total: regionsTotal,
+    dealers: dealersOut,
+    dealers_total: dealersTotal,
+    individuals: individualsOut,
+    individuals_total: individualsTotal,
+  };
+}
+
+export async function handleReportDailyExport(db, fromDate, toDate) {
+  const data = await handleReportDaily(db, fromDate, toDate);
+  const skus = data.skus;
+  const dateText = data.from_date === data.to_date ? data.from_date : `${data.from_date} to ${data.to_date}`;
+  const toRow = (r, withDealer) => [
+    ...(withDealer ? [r.region, r.dealer || ""] : [r.region]),
+    r.total_all_sa, r.sa, r.sa_ws, r.commando, r.sa_leader, r.al, r.active,
+    r.district, r.commune, r.outlets_visit, Math.round(r.avg_outlets_visit || 0),
+    ...skus.map((k) => r.skus[k] || 0),
+  ];
+  const xml = buildExcelXml([
+    {
+      name: "By Region",
+      rows: [
+        { style: "ttl", cells: [`Daily Sales Report (${dateText})`] },
+        { style: "hdr", cells: ["REGION", "Total All SA", "SA", "SA WS", "Commando", "SA Leader", "AL", "Active", "District", "Commune", "# Outlets Visit", "Avg Outlets Visit", ...skus] },
+        ...data.regions.map((r) => ({ cells: toRow(r, false) })),
+        { style: "tot", cells: toRow(data.regions_total, false) },
+      ],
+    },
+    {
+      name: "By Dealer",
+      rows: [
+        { style: "ttl", cells: [`Daily Sales Report by Dealer (${dateText})`] },
+        { style: "hdr", cells: ["REGION", "DEALER", "Total All SA", "SA", "SA WS", "Commando", "SA Leader", "AL", "Active", "District", "Commune", "# Outlets Visit", "Avg Outlets Visit", ...skus] },
+        ...data.dealers.map((r) => ({ cells: toRow(r, true) })),
+        { style: "tot", cells: toRow(data.dealers_total, true) },
+      ],
+    },
+    {
+      name: "By Individual SA",
+      rows: [
+        { style: "ttl", cells: [`Performance By Individual SA (${dateText})`] },
+        { style: "hdr", cells: ["REGION", "DEALER", "EMP ID", "SA NAME", "POSITION", "STATUS", "District", "Commune", "# Outlets Visit", "Total SKU", ...skus] },
+        ...data.individuals.map((r) => ({
+          cells: [r.region, r.dealer, r.employee_id || "—", r.name, r.position, r.status, r.district, r.commune, r.outlets_visit, r.total_sku, ...skus.map((k) => r.skus[k] || 0)],
+        })),
+        {
+          style: "tot",
+          cells: ["Grand Total", "", "", data.individuals_total.name, "", data.individuals_total.status, data.individuals_total.district, data.individuals_total.commune, data.individuals_total.outlets_visit, data.individuals_total.total_sku, ...skus.map((k) => data.individuals_total.skus[k] || 0)],
+        },
+      ],
+    },
+  ]);
+  return new Response(xml, {
+    headers: {
+      "Content-Type": "application/vnd.ms-excel; charset=utf-8",
+      "Content-Disposition": `attachment; filename="daily-sales-report-${data.from_date}-to-${data.to_date}.xls"`,
+    },
+  });
+}
+
+export async function handleReportDailyProducts(db, fromDate, toDate) {
+  const { now, startDay, endDay, startIso, endIso } = clampDateRange(fromDate, toDate);
+  const [rosterRes, pinsRes, reportsRes] = await db.batch([
+    db.prepare(`SELECT telegram_user_id, employee_id, name, region, dealer FROM sa_list WHERE is_deleted = 0 AND is_active = 1`),
+    db.prepare(
+      `SELECT telegram_user_id, COALESCE(event_at, pinned_at) AS ts, province, district, commune
+       FROM pin_history
+       WHERE group_id < 0 AND COALESCE(event_at, pinned_at) >= ? AND COALESCE(event_at, pinned_at) < ?
+       ORDER BY ts ASC`
+    ).bind(startIso, endIso),
+    db.prepare(
+      `SELECT id, telegram_user_id, group_id, group_name, name, caption, media_group_id, submitted_at
+       FROM sale_photo_reports
+       WHERE group_id < 0 AND submitted_at >= ? AND submitted_at < ?
+       ORDER BY submitted_at ASC, id ASC`
+    ).bind(startIso, endIso),
+  ]);
+
+  const rosterByTid = new Map();
+  for (const r of rosterRes.results || []) {
+    const tid = Number(r.telegram_user_id || 0);
+    if (tid > 0) {
+      rosterByTid.set(tid, {
+        employee_id: String(r.employee_id || "").trim(),
+        name: String(r.name || "").trim(),
+        region: String(r.region || "").trim().toUpperCase(),
+        dealer: String(r.dealer || "").trim().toUpperCase(),
+      });
+    }
+  }
+
+  const pinsByUserDay = new Map();
+  for (const p of pinsRes.results || []) {
+    const tid = Number(p.telegram_user_id || 0);
+    const ts = String(p.ts || "");
+    if (tid > 0 && ts) {
+      const k = `${tid}|${ts.slice(0, 10)}`;
+      if (!pinsByUserDay.has(k)) pinsByUserDay.set(k, []);
+      pinsByUserDay.get(k).push([Date.parse(ts + "Z") || 0, String(p.province || "").trim(), String(p.district || "").trim(), String(p.commune || "").trim()]);
+    }
+  }
+
+  const resolveGeo = (tid, dayIso, tsStr) => {
+    const list = pinsByUserDay.get(`${tid}|${dayIso}`);
+    if (!list || !list.length) return ["", "", ""];
+    const targetMs = Date.parse(String(tsStr || "") + "Z") || 0;
+    let best = list[0];
+    let bestDiff = Math.abs(list[0][0] - targetMs);
+    for (const item of list) {
+      const diff = Math.abs(item[0] - targetMs);
+      if (diff < bestDiff) {
+        best = item;
+        bestDiff = diff;
+      }
+    }
+    return [best[1], best[2], best[3]];
+  };
+
+  const seenSubs = new Set();
+  const outletBuckets = new Map();
+  for (const rep of reportsRes.results || []) {
+    const qtyMap = extractProductQuantities(rep.caption);
+    const entries = Object.entries(qtyMap);
+    if (!entries.length) continue;
+    const tid = Number(rep.telegram_user_id || 0);
+    const gid = Number(rep.group_id || 0);
+    const ts = String(rep.submitted_at || "");
+    const dayIso = ts.slice(0, 10) || startDay;
+    const subKey = rep.media_group_id
+      ? `mg|${tid}|${gid}|${rep.media_group_id}`
+      : `cap|${tid}|${gid}|${ts.slice(0, 16)}|${String(rep.caption || "").trim().slice(0, 160)}`;
+    if (seenSubs.has(subKey)) continue;
+    seenSubs.add(subKey);
+
+    const totalCartons = entries.reduce((s, [, q]) => s + q, 0);
+    if (totalCartons <= 0) continue;
+    const purchaseOutlet = Math.min(1.0, totalCartons / 2.0);
+    const details = reportDetails(rep.caption);
+    const ri = rosterByTid.get(tid) || {};
+    const code = groupCodeFromName(rep.group_name);
+    const reg = String(ri.region || regionFromGroup(rep.group_name) || (code ? code.split("-")[0] : "")).trim().toUpperCase();
+    const dlr = String(ri.dealer || details.dealer || (code && code.includes("-") ? code.split("-")[1] : "")).trim().toUpperCase();
+    const saName = ri.name || String(rep.name || "").trim() || String(tid);
+    const saId = ri.employee_id || String(details.id || "").trim();
+    const salesType = normalizeSalesType(details["outlet type"]);
+    const [prov, dist, comm] = resolveGeo(tid, dayIso, ts);
+
+    const oKey = `${reg}|${dlr}|${tid}|${saName}|${saId}|${dayIso}|${salesType}|${dist}|${comm}`;
+    let ob = outletBuckets.get(oKey);
+    if (!ob) {
+      ob = {
+        region: reg,
+        dealer: dlr,
+        telegram_id: tid > 0 ? String(tid) : "",
+        sa_name: saName,
+        sa_id: saId,
+        selling_date: dayIso,
+        sales_type: salesType,
+        province: prov,
+        district: dist,
+        commune: comm,
+        purchase_outlet: 0,
+        products: Object.fromEntries(PERFORMANCE_PRODUCTS.map((p) => [p, 0])),
+        total: 0,
+      };
+      outletBuckets.set(oKey, ob);
+    }
+    ob.purchase_outlet += purchaseOutlet;
+    for (const [pName, q] of entries) ob.products[pName] += q;
+    ob.total += totalCartons;
+  }
+
+  const countOutlets = [...outletBuckets.values()].sort(
+    (a, b) =>
+      (REGION_INDEX[a.region] ?? 99) - (REGION_INDEX[b.region] ?? 99) ||
+      a.dealer.localeCompare(b.dealer) ||
+      a.sa_name.localeCompare(b.sa_name) ||
+      a.selling_date.localeCompare(b.selling_date)
+  );
+  countOutlets.forEach((row, idx) => {
+    row.no = idx + 1;
+    row.purchase_outlet = cleanNum(row.purchase_outlet);
+    row.total = cleanNum(row.total);
+    for (const p of PERFORMANCE_PRODUCTS) row.products[p] = cleanNum(row.products[p]);
+  });
+
+  const countOutletsTotal = {
+    purchase_outlet: cleanNum(countOutlets.reduce((s, r) => s + Number(r.purchase_outlet || 0), 0)),
+    products: Object.fromEntries(PERFORMANCE_PRODUCTS.map((p) => [p, cleanNum(countOutlets.reduce((s, r) => s + Number(r.products[p] || 0), 0))])),
+    total: cleanNum(countOutlets.reduce((s, r) => s + Number(r.total || 0), 0)),
+  };
+
+  return {
+    now: formatLocalISO(now),
+    from_date: startDay,
+    to_date: endDay,
+    total_communes_cambodia: 1651,
+    products: PERFORMANCE_PRODUCTS,
+    count_outlets: countOutlets,
+    count_outlets_total: countOutletsTotal,
+    by_commune: [],
+    by_commune_total: { purchase_outlet: 0, products: {}, total: 0 },
+  };
+}
+
+export async function handleReportDailyProductsExport(db, fromDate, toDate) {
+  const data = await handleReportDailyProducts(db, fromDate, toDate);
+  const prods = data.products;
+  const dateText = data.from_date === data.to_date ? data.from_date : `${data.from_date} to ${data.to_date}`;
+  const xml = buildExcelXml([
+    {
+      name: "Daily Report Count Outlet",
+      rows: [
+        { style: "ttl", cells: [`Daily Report Count Outlet (${dateText}) · 1 Carton = 0.5 Outlet · >=2 Cartons = 1 Outlet`] },
+        { style: "hdr", cells: ["No", "Region", "Dealer", "SA TELEGRAM ID", "SA Name", "SA ID", "Selling Date", "Sales Type", "District", "Commune", "Purchase Outlet", ...prods, "Total"] },
+        ...data.count_outlets.map((r) => ({
+          cells: [r.no, r.region, r.dealer, r.telegram_id, r.sa_name, r.sa_id, r.selling_date, r.sales_type, r.district, r.commune, r.purchase_outlet, ...prods.map((p) => r.products[p] || 0), r.total],
+        })),
+        {
+          style: "tot",
+          cells: ["Grand Total", "", "", "", "", "", "", "", "", "", data.count_outlets_total.purchase_outlet, ...prods.map((p) => data.count_outlets_total.products[p] || 0), data.count_outlets_total.total],
+        },
+      ],
+    },
+  ]);
+  return new Response(xml, {
+    headers: {
+      "Content-Type": "application/vnd.ms-excel; charset=utf-8",
+      "Content-Disposition": `attachment; filename="performance-product-${data.from_date}-to-${data.to_date}.xls"`,
+    },
+  });
+}
+
+export async function handleLiveMap(db, day, fromDate, toDate) {
+  const { now, startDay, endDay, startIso, endIso } = clampDateRange(fromDate || day, toDate || day);
+  const [pinsRes, dealersRes, rosterRes, alertsRes] = await db.batch([
+    db.prepare(
+      `SELECT id, telegram_user_id, group_id, group_name, name, username, lat, lon, map_link,
+              COALESCE(event_at, pinned_at) AS at, outlet_name, reported_employee_id,
+              region, dealer, province, district, commune, leg_km
+       FROM pin_history
+       WHERE group_id < 0 AND COALESCE(event_at, pinned_at) >= ? AND COALESCE(event_at, pinned_at) < ?
+       ORDER BY at ASC, id ASC`
+    ).bind(startIso, endIso),
+    db.prepare(`SELECT region, dealer, lat, lon FROM dealer_locations ORDER BY region, dealer`),
+    db.prepare(`SELECT telegram_user_id, employee_id, name, username, region, dealer, position FROM sa_list WHERE is_deleted = 0 AND is_active = 1`),
+    db.prepare(
+      `SELECT telegram_user_id, group_id, name, region, dealer, reason_text, reason_submitted_at
+       FROM missing_sale_photo_alerts
+       WHERE group_id < 0 AND missed_at >= ? AND missed_at < ? AND reason_text IS NOT NULL AND reason_text != ''`
+    ).bind(startIso, endIso),
+  ]);
+
+  const rosterByTid = new Map();
+  for (const r of rosterRes.results || []) {
+    if (r.telegram_user_id) rosterByTid.set(Number(r.telegram_user_id), r);
+  }
+  const dealerMap = new Map();
+  const dealers = (dealersRes.results || []).map((d) => {
+    const reg = String(d.region || "").toUpperCase();
+    const dlr = String(d.dealer || "").toUpperCase();
+    dealerMap.set(`${reg}|${dlr}`, [Number(d.lat), Number(d.lon)]);
+    return { region: reg, dealer: dlr, lat: Number(d.lat), lon: Number(d.lon) };
+  });
+
+  const lastByUserDay = new Map();
+  const events = (pinsRes.results || []).map((p) => {
+    const tid = Number(p.telegram_user_id || 0);
+    const ri = rosterByTid.get(tid);
+    const code = groupCodeFromName(p.group_name);
+    const reg = String(p.region || ri?.region || regionFromGroup(p.group_name) || (code ? code.split("-")[0] : "")).toUpperCase();
+    const dlr = String(p.dealer || ri?.dealer || (code && code.includes("-") ? code.split("-")[1] : "")).toUpperCase();
+    const lat = Number(p.lat);
+    const lon = Number(p.lon);
+    const dayKey = `${tid}|${String(p.at || "").slice(0, 10)}`;
+    let legKm = p.leg_km != null && Number(p.leg_km) > 0 ? Number(p.leg_km) : null;
+    if (legKm === null) {
+      const prev = lastByUserDay.get(dayKey) || dealerMap.get(`${reg}|${dlr}`);
+      if (prev) legKm = Math.max(0.01, Math.round(haversineKm(prev[0], prev[1], lat, lon) * 100) / 100);
+    }
+    lastByUserDay.set(dayKey, [lat, lon]);
+    return {
+      id: p.id,
+      telegram_id: String(tid || ""),
+      employee_id: ri?.employee_id || p.reported_employee_id || "",
+      name: ri?.name || p.name || String(tid),
+      username: ri?.username || p.username || "",
+      group_id: String(p.group_id || ""),
+      group: p.group_name || "",
+      region: reg,
+      dealer: dlr,
+      position: ri?.position || "SA",
+      lat,
+      lon,
+      map_link: p.map_link || `https://maps.google.com/?q=${lat},${lon}`,
+      at: p.at,
+      outlet_name: p.outlet_name || "",
+      is_outlet: Boolean(p.outlet_name),
+      province: p.province || "",
+      district: p.district || "",
+      commune: p.commune || "",
+      leg_km: legKm,
+    };
+  });
+
+  const reasons = (alertsRes.results || []).map((a) => ({
+    telegram_id: String(a.telegram_user_id || ""),
+    group_id: String(a.group_id || ""),
+    name: a.name || "",
+    region: a.region || "",
+    dealer: a.dealer || "",
+    reason: a.reason_text || "",
+    at: a.reason_submitted_at || "",
+  }));
+
+  return {
+    day: endDay,
+    from_date: startDay,
+    to_date: endDay,
+    now: formatLocalISO(now),
+    reasons,
+    dealers,
+    events,
+  };
+}
+
+export async function handleRoadRoute(body) {
+  const rawPts = Array.isArray(body?.points) ? body.points : [];
+  if (rawPts.length < 2) return { available: false, legs_km: [], total_km: null, coordinates: [] };
+  const pts = rawPts.map(([lat, lon]) => [Number(Number(lat).toFixed(5)), Number(Number(lon).toFixed(5))]);
+  const allCoords = [];
+  const allLegsKm = [];
+  const chunkSize = 25;
+  try {
+    let idx = 0;
+    while (idx < pts.length - 1) {
+      const chunk = pts.slice(idx, idx + chunkSize);
+      const coordStr = chunk.map(([lat, lon]) => `${lon},${lat}`).join(";");
+      const resp = await fetch(
+        `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson&steps=false`
+      );
+      if (!resp.ok) return { available: false, legs_km: [], total_km: null, coordinates: [] };
+      const payload = await resp.json();
+      const route = payload?.routes?.[0];
+      if (payload?.code !== "Ok" || !route) return { available: false, legs_km: [], total_km: null, coordinates: [] };
+      const segCoords = (route.geometry?.coordinates || []).map(([lon, lat]) => [Number(lat), Number(lon)]);
+      if (allCoords.length && segCoords.length) allCoords.push(...segCoords.slice(1));
+      else allCoords.push(...segCoords);
+      (route.legs || []).forEach((leg, li) => {
+        let km = Number(leg.distance || 0) / 1000;
+        if (km < 0.01 && li + 1 < chunk.length) {
+          km = Math.max(km, haversineKm(chunk[li][0], chunk[li][1], chunk[li + 1][0], chunk[li + 1][1]));
+        }
+        allLegsKm.push(Math.max(0.01, Math.round(km * 100) / 100));
+      });
+      idx += chunkSize - 1;
+    }
+    return {
+      available: true,
+      legs_km: allLegsKm,
+      total_km: Math.round(allLegsKm.reduce((a, b) => a + b, 0) * 100) / 100,
+      coordinates: allCoords,
+    };
+  } catch {
+    return { available: false, legs_km: [], total_km: null, coordinates: [] };
+  }
+}
+
+export async function handleAnalytics(db, days = 7, fromDate = null, toDate = null) {
+  const now = localNowDate();
+  const today = localTodayStr(now);
+  let startDay;
+  let endDay;
+  if (fromDate || toDate) {
+    startDay = fromDate || toDate;
+    endDay = toDate || fromDate;
+    if (endDay < startDay) [startDay, endDay] = [endDay, startDay];
+  } else {
+    endDay = today;
+    startDay = addDaysStr(today, -(Math.max(1, Number(days || 7)) - 1));
+  }
+  const dates = [];
+  for (let d = startDay; d <= endDay; d = addDaysStr(d, 1)) {
+    dates.push(d);
+    if (dates.length > 367) break;
+  }
+  const startIso = `${dates[0]}T00:00:00`;
+  const endIso = `${addDaysStr(dates[dates.length - 1], 1)}T00:00:00`;
+
+  const [pinsRes, repsRes, alertsRes, rosterRes, alUsersRes, visitorsRes] = await db.batch([
+    db.prepare(
+      `SELECT substr(COALESCE(event_at, pinned_at), 1, 10) AS d, group_name, region, dealer, telegram_user_id, COUNT(*) AS n
+       FROM pin_history WHERE group_id < 0 AND COALESCE(event_at, pinned_at) >= ? AND COALESCE(event_at, pinned_at) < ?
+       GROUP BY d, group_name, region, dealer, telegram_user_id`
+    ).bind(startIso, endIso),
+    db.prepare(
+      `SELECT substr(submitted_at, 1, 10) AS d, group_name, COUNT(*) AS n
+       FROM sale_photo_reports WHERE group_id < 0 AND submitted_at >= ? AND submitted_at < ?
+       GROUP BY d, group_name`
+    ).bind(startIso, endIso),
+    db.prepare(
+      `SELECT substr(missed_at, 1, 10) AS d, group_name, region, dealer,
+              COUNT(*) AS n,
+              SUM(CASE WHEN reason_text IS NOT NULL AND reason_text != '' THEN 1 ELSE 0 END) AS wr
+       FROM missing_sale_photo_alerts WHERE group_id < 0 AND missed_at >= ? AND missed_at < ?
+       GROUP BY d, group_name, region, dealer`
+    ).bind(startIso, endIso),
+    db.prepare(`SELECT telegram_user_id, region, dealer FROM sa_list WHERE is_deleted = 0 AND is_active = 1`),
+    db.prepare(
+      `SELECT telegram_user_id, group_name, region, dealer, alert_pause_start, alert_paused_until
+       FROM sa_users WHERE is_from_list = 1 AND alert_paused_until IS NOT NULL AND alert_paused_until >= ?`
+    ).bind(startIso),
+    db.prepare(
+      `SELECT COUNT(DISTINCT telegram_user_id) AS v
+       FROM pin_history WHERE group_id < 0 AND COALESCE(event_at, pinned_at) >= ? AND COALESCE(event_at, pinned_at) < ?`
+    ).bind(startIso, endIso),
+  ]);
+
+  const series = Object.fromEntries(dates.map((d) => [d, { date: d, reports: 0, pins: 0, alerts: 0, al: 0 }]));
+  const regional = new Map();
+  const dailyScope = new Map();
+  const ensureReg = (reg) => {
+    if (!regional.has(reg)) {
+      regional.set(reg, { region: reg, reports: 0, pins: 0, alerts: 0, al: 0, reasons: 0, written_reasons: 0, unwritten_reasons: 0 });
+    }
+    return regional.get(reg);
+  };
+  const ensureScope = (d, reg, dlr) => {
+    const k = `${d}|${reg}|${dlr}`;
+    if (!dailyScope.has(k)) dailyScope.set(k, { date: d, region: reg, dealer: dlr, checkin: 0, reports: 0, miss: 0, al: 0 });
+    return dailyScope.get(k);
+  };
+
+  const rosterScopeCounts = new Map();
+  const rosterByUid = new Map();
+  for (const r of rosterRes.results || []) {
+    const reg = String(r.region || "").toUpperCase();
+    const dlr = String(r.dealer || "").toUpperCase();
+    if (r.telegram_user_id) rosterByUid.set(Number(r.telegram_user_id), [reg, dlr]);
+    if (reg) {
+      const k = `${reg}|${dlr}`;
+      rosterScopeCounts.set(k, (rosterScopeCounts.get(k) || 0) + 1);
+    }
+  }
+
+  const resolveScope = (gname, rawReg, rawDlr, tid = null) => {
+    const fb = tid && rosterByUid.get(Number(tid));
+    const code = groupCodeFromName(gname);
+    const reg = String(rawReg || fb?.[0] || regionFromGroup(gname) || (code ? code.split("-")[0] : "") || "Unassigned").toUpperCase();
+    const dlr = String(rawDlr || fb?.[1] || (code && code.includes("-") ? code.split("-")[1] : "") || "").toUpperCase();
+    return [reg, dlr];
+  };
+
+  const activeByDayScope = new Map();
+  for (const r of pinsRes.results || []) {
+    const [reg, dlr] = resolveScope(r.group_name, r.region, r.dealer, r.telegram_user_id);
+    const n = Number(r.n || 0);
+    if (series[r.d]) series[r.d].pins += n;
+    ensureReg(reg).pins += n;
+    ensureScope(r.d, reg, dlr).checkin += n;
+    const ak = `${r.d}|${reg}|${dlr}`;
+    if (!activeByDayScope.has(ak)) activeByDayScope.set(ak, new Set());
+    if (r.telegram_user_id) activeByDayScope.get(ak).add(Number(r.telegram_user_id));
+  }
+
+  for (const r of repsRes.results || []) {
+    const [reg, dlr] = resolveScope(r.group_name, "", "");
+    const n = Number(r.n || 0);
+    if (series[r.d]) series[r.d].reports += n;
+    ensureReg(reg).reports += n;
+    ensureScope(r.d, reg, dlr).reports += n;
+  }
+
+  let writtenAlerts = 0;
+  for (const r of alertsRes.results || []) {
+    const [reg, dlr] = resolveScope(r.group_name, r.region, r.dealer);
+    const n = Number(r.n || 0);
+    const wr = Number(r.wr || 0);
+    if (series[r.d]) series[r.d].alerts += n;
+    const regRow = ensureReg(reg);
+    regRow.alerts += n;
+    regRow.reasons += wr;
+    regRow.written_reasons += wr;
+    writtenAlerts += wr;
+    ensureScope(r.d, reg, dlr).miss += n;
+  }
+
+  // 16:00 PM Auto-AL rule
+  const autoAlDates = new Set(dates.filter((d) => (d < today && series[d].pins > 0) || (d === today && now.getUTCHours() >= 16)));
+  for (const d of autoAlDates) {
+    for (const [scopeKey, totalCnt] of rosterScopeCounts.entries()) {
+      const [reg, dlr] = scopeKey.split("|");
+      const actCnt = activeByDayScope.get(`${d}|${reg}|${dlr}`)?.size || 0;
+      const alCnt = Math.max(0, totalCnt - actCnt);
+      if (alCnt <= 0) continue;
+      series[d].al += alCnt;
+      ensureReg(reg).al += alCnt;
+      ensureScope(d, reg, dlr).al += alCnt;
+    }
+  }
+  const manualDates = dates.filter((d) => !autoAlDates.has(d));
+  if (manualDates.length) {
+    for (const u of alUsersRes.results || []) {
+      const [reg, dlr] = resolveScope(u.group_name, u.region, u.dealer, u.telegram_user_id);
+      for (const d of manualDates) {
+        const dStart = `${d}T00:00:00`;
+        const dEnd = `${addDaysStr(d, 1)}T00:00:00`;
+        if (u.alert_paused_until >= dStart && (!u.alert_pause_start || u.alert_pause_start < dEnd)) {
+          series[d].al += 1;
+          ensureReg(reg).al += 1;
+          ensureScope(d, reg, dlr).al += 1;
+        }
+      }
+    }
+  }
+
+  let totalAlerts = 0;
+  for (const row of regional.values()) {
+    row.unwritten_reasons = Math.max(0, row.alerts - row.written_reasons);
+    totalAlerts += row.alerts;
+  }
+
+  return {
+    series: Object.values(series),
+    previous: {},
+    regional: [...regional.values()].sort((a, b) => a.region.localeCompare(b.region)),
+    daily_scope: [...dailyScope.values()].sort((a, b) => a.date.localeCompare(b.date) || a.region.localeCompare(b.region) || a.dealer.localeCompare(b.dealer)),
+    visitors: Number(visitorsRes.results?.[0]?.v || 0),
+    written_alerts: writtenAlerts,
+    unwritten_alerts: Math.max(0, totalAlerts - writtenAlerts),
+    from_date: dates[0],
+    to_date: dates[dates.length - 1],
+  };
+}
+
+export async function handleActivity(db, days = 7, kind = "all", page = 1, size = 10, fromDate = null, toDate = null) {
+  const { startIso, endIso } = clampDateRange(
+    fromDate || addDaysStr(localTodayStr(), -(Math.max(1, Number(days || 7)) - 1)),
+    toDate || localTodayStr()
+  );
+  const parts = [];
+  const binds = [];
+  if (kind === "all" || kind === "reports") {
+    parts.push(`SELECT id, 'reports' AS kind, submitted_at AS at, telegram_user_id AS telegram_id, name, group_name, group_id, caption AS reason FROM sale_photo_reports WHERE submitted_at >= ? AND submitted_at < ?`);
+    binds.push(startIso, endIso);
+  }
+  if (kind === "all" || kind === "pins") {
+    parts.push(`SELECT id, 'pins' AS kind, COALESCE(event_at, pinned_at) AS at, telegram_user_id AS telegram_id, name, group_name, group_id, NULL AS reason FROM pin_history WHERE COALESCE(event_at, pinned_at) >= ? AND COALESCE(event_at, pinned_at) < ?`);
+    binds.push(startIso, endIso);
+  }
+  if (kind === "all" || kind === "alerts") {
+    parts.push(`SELECT id, 'alerts' AS kind, missed_at AS at, telegram_user_id AS telegram_id, name, group_name, group_id, reason_text AS reason FROM missing_sale_photo_alerts WHERE missed_at >= ? AND missed_at < ?`);
+    binds.push(startIso, endIso);
+  }
+  const unionSql = parts.join(" UNION ALL ");
+  const offset = (Math.max(1, Number(page)) - 1) * Math.max(1, Number(size));
+  const [cntRes, rowsRes] = await db.batch([
+    db.prepare(`SELECT COUNT(*) AS c FROM (${unionSql})`).bind(...binds),
+    db.prepare(`SELECT * FROM (${unionSql}) ORDER BY at DESC, kind ASC, id DESC LIMIT ? OFFSET ?`).bind(...binds, Number(size), offset),
+  ]);
+  const events = (rowsRes.results || []).map((row) => {
+    let detail = row.kind === "alerts" ? row.reason || "Awaiting reason" : row.kind === "pins" ? "Location received" : "Report received";
+    if (row.kind === "reports" && row.reason) {
+      const f = reportDetails(row.reason);
+      const summary = ["outlet name", "outlet type", "dealer", "id"].map((k) => f[k]).filter(Boolean).join(" · ");
+      if (summary) detail = summary;
+    }
+    return {
+      id: `${row.kind}-${row.id}`,
+      kind: row.kind,
+      at: row.at,
+      name: row.name,
+      telegram_id: String(row.telegram_id || ""),
+      group: row.group_name || String(row.group_id || ""),
+      region: regionFromGroup(row.group_name),
+      detail,
+    };
+  });
+  return { total: Number(cntRes.results?.[0]?.c || 0), page: Number(page), size: Number(size), events };
+}
+
+export async function handleMissingReport(db, fromDate, toDate) {
+  const { startDay, endDay, startIso, endIso } = clampDateRange(fromDate, toDate);
+  const [alertsRes, rosterRes] = await db.batch([
+    db.prepare(
+      `SELECT id, telegram_user_id, group_id, group_name, name, username, region, dealer, position,
+              missed_at, window_start, window_end, reason_text, reason_submitted_at
+       FROM missing_sale_photo_alerts
+       WHERE group_id < 0 AND missed_at >= ? AND missed_at < ?
+       ORDER BY missed_at DESC, id DESC`
+    ).bind(startIso, endIso),
+    db.prepare(`SELECT telegram_user_id, employee_id, name, region, dealer, position, controller FROM sa_list WHERE is_deleted = 0 AND is_active = 1`),
+  ]);
+
+  const rosterByTid = new Map();
+  for (const r of rosterRes.results || []) {
+    if (r.telegram_user_id) rosterByTid.set(Number(r.telegram_user_id), r);
+  }
+  const byUser = new Map();
+  for (const a of alertsRes.results || []) {
+    const tid = Number(a.telegram_user_id || 0);
+    const ri = rosterByTid.get(tid);
+    const key = `${tid}|${a.group_id}`;
+    if (!byUser.has(key)) {
+      byUser.set(key, {
+        telegram_id: String(tid || ""),
+        employee_id: ri?.employee_id || "",
+        name: ri?.name || a.name || "",
+        username: a.username || "",
+        group_id: String(a.group_id || ""),
+        group: a.group_name || "",
+        region: a.region || ri?.region || regionFromGroup(a.group_name),
+        dealer: a.dealer || ri?.dealer || "",
+        position: a.position || ri?.position || "SA",
+        controller: ri?.controller || "",
+        miss_count: 0,
+        written_count: 0,
+        unwritten_count: 0,
+        reasons: [],
+        last_missed_at: a.missed_at,
+      });
+    }
+    const item = byUser.get(key);
+    item.miss_count += 1;
+    if (a.reason_text && String(a.reason_text).trim()) {
+      item.written_count += 1;
+      item.reasons.push({ at: a.missed_at, text: a.reason_text, submitted_at: a.reason_submitted_at });
+    } else {
+      item.unwritten_count += 1;
+    }
+  }
+  const rows = [...byUser.values()].sort((a, b) => b.miss_count - a.miss_count || a.name.localeCompare(b.name));
+  return {
+    from_date: startDay,
+    to_date: endDay,
+    total_missing: rows.reduce((s, r) => s + r.miss_count, 0),
+    total_written: rows.reduce((s, r) => s + r.written_count, 0),
+    total_unwritten: rows.reduce((s, r) => s + r.unwritten_count, 0),
+    rows,
+  };
+}

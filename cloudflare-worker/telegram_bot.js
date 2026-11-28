@@ -1,0 +1,441 @@
+// cloudflare-worker/telegram_bot.js
+// Native Cloudflare Workers Telegram Webhook Bot + 20-minute Missing-Report Cron Engine (100% D1, zero Render).
+
+import {
+  GLOBAL_MANAGEMENT_USER_IDS,
+  addDaysStr,
+  formatLocalISO,
+  groupCodeFromName,
+  haversineKm,
+  localNowDate,
+  localTodayStr,
+  looksLikeSaleForm,
+  pad2,
+  regionFromGroup,
+  reportDetails,
+} from "./helpers.js";
+
+async function tgCall(env, method, payload) {
+  if (!env.TELEGRAM_BOT_TOKEN) return null;
+  const resp = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return resp.json().catch(() => null);
+}
+
+function getWindowBounds(d) {
+  const min = d.getUTCMinutes();
+  const bucket = Math.floor(min / 20) * 20;
+  const start = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), bucket, 0));
+  const end = new Date(start.getTime() + 20 * 60 * 1000);
+  return [formatLocalISO(start), formatLocalISO(end)];
+}
+
+async function resolveGeoFromD1(db, lat, lon) {
+  const row = await db
+    .prepare(
+      `SELECT province, district, commune FROM pin_history
+       WHERE province IS NOT NULL AND province != ''
+         AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
+       ORDER BY ((lat - ?) * (lat - ?) + (lon - ?) * (lon - ?)) ASC
+       LIMIT 1`
+    )
+    .bind(lat - 0.08, lat + 0.08, lon - 0.08, lon + 0.08, lat, lat, lon, lon)
+    .first();
+  if (row) return [row.province || "", row.district || "", row.commune || ""];
+  const fallback = await db
+    .prepare(
+      `SELECT province, district, commune FROM pin_history
+       WHERE province IS NOT NULL AND province != ''
+       ORDER BY ((lat - ?) * (lat - ?) + (lon - ?) * (lon - ?)) ASC
+       LIMIT 1`
+    )
+    .bind(lat, lat, lon, lon)
+    .first();
+  return fallback ? [fallback.province || "", fallback.district || "", fallback.commune || ""] : ["", "", ""];
+}
+
+async function ensureGroupAndUser(db, chat, sender, nowIso) {
+  const gid = Number(chat.id);
+  const gname = String(chat.title || chat.id);
+  const tid = Number(sender.id);
+  const fullName = [sender.first_name, sender.last_name].filter(Boolean).join(" ").trim() || sender.username || String(tid);
+  const uname = sender.username || null;
+
+  await db
+    .prepare(
+      `INSERT INTO telegram_groups (group_id, group_name, is_active, created_at, updated_at)
+       VALUES (?, ?, 1, ?, ?)
+       ON CONFLICT(group_id) DO UPDATE SET group_name = excluded.group_name, updated_at = excluded.updated_at`
+    )
+    .bind(gid, gname, nowIso, nowIso)
+    .run();
+
+  const existing = await db
+    .prepare(`SELECT "Id" AS id, region, dealer FROM sa_users WHERE telegram_user_id = ? AND group_id = ?`)
+    .bind(tid, gid)
+    .first();
+  if (existing) {
+    await db
+      .prepare(`UPDATE sa_users SET "Name" = ?, "Username" = COALESCE(?, "Username"), group_name = ?, updated_at = ? WHERE "Id" = ?`)
+      .bind(fullName, uname, gname, nowIso, existing.id)
+      .run();
+    return { saUserId: existing.id, region: existing.region || regionFromGroup(gname), dealer: existing.dealer || "" };
+  }
+
+  const roster = await db
+    .prepare(`SELECT region, dealer, position, working_time, name FROM sa_list WHERE telegram_user_id = ? AND is_deleted = 0 LIMIT 1`)
+    .bind(tid)
+    .first();
+  const code = groupCodeFromName(gname);
+  const reg = String(roster?.region || regionFromGroup(gname) || (code ? code.split("-")[0] : "")).toUpperCase();
+  const dlr = String(roster?.dealer || (code && code.includes("-") ? code.split("-")[1] : "")).toUpperCase();
+
+  const ins = await db
+    .prepare(
+      `INSERT INTO sa_users (telegram_user_id, group_id, group_name, "Name", "Username", official_name, region, dealer, position, working_time, is_from_list, source_type, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'excel', ?, ?)`
+    )
+    .bind(tid, gid, gname, fullName, uname, roster?.name || null, reg || null, dlr || null, roster?.position || "SA", roster?.working_time || "7:00am-5:00pm", roster ? 1 : 0, nowIso, nowIso)
+    .run();
+  return { saUserId: ins.meta?.last_row_id || null, region: reg, dealer: dlr };
+}
+
+async function handleCommand(db, env, msg, cmd, argsText) {
+  const chatId = msg.chat.id;
+  const senderId = Number(msg.from?.id || 0);
+  const now = localNowDate();
+  const nowIso = formatLocalISO(now);
+  const reply = (text) =>
+    tgCall(env, "sendMessage", {
+      chat_id: chatId,
+      message_thread_id: msg.message_thread_id,
+      reply_to_message_id: msg.message_id,
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+      text,
+    });
+
+  if (cmd === "myid") {
+    return reply(`🆔 Your Telegram User ID: <code>${senderId}</code>`);
+  }
+  if (cmd === "chatid") {
+    return reply(`💬 Chat ID: <code>${chatId}</code>${msg.message_thread_id ? `\n🧵 Topic ID: <code>${msg.message_thread_id}</code>` : ""}`);
+  }
+  if (cmd === "start" || cmd === "dashboard") {
+    return reply(
+      `✅ <b>Dashboard-SA (100% Cloudflare Workers + D1)</b>\n` +
+        `🌐 Live Dashboard: https://dashboard-sa.dashboard-sa-kh.workers.dev\n` +
+        `📊 Report Daily: https://dashboard-sa.dashboard-sa-kh.workers.dev/#report-daily`
+    );
+  }
+  if (cmd === "db_size" || cmd === "hermes_status") {
+    const counts = await db.batch([
+      db.prepare(`SELECT COUNT(*) AS c FROM sale_photo_reports`),
+      db.prepare(`SELECT COUNT(*) AS c FROM pin_history`),
+      db.prepare(`SELECT COUNT(*) AS c FROM missing_sale_photo_alerts`),
+      db.prepare(`SELECT COUNT(*) AS c FROM sa_list WHERE is_deleted = 0 AND is_active = 1`),
+      db.prepare(`SELECT COUNT(*) AS c FROM telegram_groups WHERE is_active = 1 AND group_id < 0`),
+    ]);
+    return reply(
+      `🟢 <b>Cloudflare Workers + D1 Status</b>\n` +
+        `• Runtime: <b>Cloudflare Edge (100% Free Tier)</b>\n` +
+        `• Database: <code>dashboard-sa-db</code> (5,000 MB quota)\n` +
+        `• Active SA: <b>${counts[3].results?.[0]?.c || 0}</b> · Groups: <b>${counts[4].results?.[0]?.c || 0}</b>\n` +
+        `• <code>sale_photo_reports</code>: <b>${counts[0].results?.[0]?.c || 0}</b> rows\n` +
+        `• <code>pin_history</code>: <b>${counts[1].results?.[0]?.c || 0}</b> rows\n` +
+        `• <code>missing_sale_photo_alerts</code>: <b>${counts[2].results?.[0]?.c || 0}</b> rows`
+    );
+  }
+  if (cmd === "stop_miss_alert") {
+    await db.prepare(`UPDATE monitoring_preferences SET missing_report_followup_enabled = 0 WHERE id = 1`).run();
+    return reply("⏸ <b>Missing Report follow-up paused for today.</b>\n24/7 check-in & photo tracking remains ON. Auto-resumes next working day.");
+  }
+  if (cmd === "start_miss_alert") {
+    await db.prepare(`UPDATE monitoring_preferences SET missing_report_followup_enabled = 1 WHERE id = 1`).run();
+    return reply("▶️ <b>Missing Report follow-up resumed ON.</b>");
+  }
+  if (cmd === "break_bot_1h" || cmd === "break_bot_2h") {
+    const hrs = cmd === "break_bot_2h" ? 2 : 1;
+    const until = formatLocalISO(localNowDate(Date.now() + hrs * 3600 * 1000));
+    await db.prepare(`UPDATE monitoring_preferences SET bot_paused_until = ?, bot_pause_reason = ? WHERE id = 1`).bind(until, `Break ${hrs}h`).run();
+    return reply(`⏸ <b>Bot alerts paused for ${hrs}h</b> (until <code>${until.replace("T", " ")}</code>). Check-ins still saved 24/7.`);
+  }
+  if (cmd === "resume_bot") {
+    await db.prepare(`UPDATE monitoring_preferences SET bot_paused_until = NULL, bot_pause_reason = NULL WHERE id = 1`).run();
+    return reply("▶️ <b>Bot alerts resumed.</b>");
+  }
+  if (cmd === "set_error_topic" && GLOBAL_MANAGEMENT_USER_IDS.has(senderId)) {
+    const tid = msg.message_thread_id || null;
+    await db.prepare(`UPDATE monitoring_preferences SET controller_alert_group_id = ?, hermes_error_topic_id = ? WHERE id = 1`).bind(chatId, tid).run();
+    return reply(`✅ Hermes error topic set to chat <code>${chatId}</code> · topic <code>${tid || "main"}</code>.`);
+  }
+  if (cmd === "al") {
+    const today = localTodayStr(now);
+    const arg = argsText.toLowerCase();
+    const targetTid = msg.reply_to_message?.from?.id ? Number(msg.reply_to_message.from.id) : senderId;
+    if (arg === "off" || arg === "cancel") {
+      await db.prepare(`UPDATE sa_users SET alert_pause_start = NULL, alert_paused_until = NULL, alert_pause_reason = NULL WHERE telegram_user_id = ?`).bind(targetTid).run();
+      return reply(`✅ Annual Leave cancelled for user <code>${targetTid}</code>.`);
+    }
+    const sIso = arg.includes("afternoon") ? `${today}T13:00:00` : `${today}T00:00:00`;
+    const eIso = arg.includes("morning") ? `${today}T12:00:00` : `${today}T23:59:59`;
+    const reason = arg.includes("morning") ? "AL_MORNING" : arg.includes("afternoon") ? "AL_AFTERNOON" : "AL_DAY";
+    await db.prepare(`UPDATE sa_users SET alert_pause_start = ?, alert_paused_until = ?, alert_pause_reason = ? WHERE telegram_user_id = ?`).bind(sIso, eIso, reason, targetTid).run();
+    return reply(`✅ Annual Leave (<b>${reason}</b>) set for user <code>${targetTid}</code> on <b>${today}</b>.`);
+  }
+  if (cmd === "status") {
+    const today = localTodayStr(now);
+    const pins = await db
+      .prepare(`SELECT COUNT(*) AS c, COUNT(DISTINCT telegram_user_id) AS u FROM pin_history WHERE group_id = ? AND COALESCE(event_at, pinned_at) >= ?`)
+      .bind(chatId, `${today}T00:00:00`)
+      .first();
+    return reply(`📊 <b>Today (${today}) Group Status</b>\n• Active SA: <b>${pins?.u || 0}</b>\n• Total Check-ins: <b>${pins?.c || 0}</b>`);
+  }
+  return null;
+}
+
+export async function handleTelegramWebhook(request, db, env) {
+  if (env.TELEGRAM_WEBHOOK_SECRET) {
+    const hdr = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+    if (hdr !== env.TELEGRAM_WEBHOOK_SECRET) {
+      return new Response("Forbidden", { status: 403 });
+    }
+  }
+  const update = await request.json().catch(() => null);
+  const msg = update?.message || update?.edited_message;
+  if (!msg || !msg.from || msg.from.is_bot) {
+    return new Response("ok");
+  }
+
+  const text = String(msg.text || msg.caption || "").trim();
+  const cmdMatch = text.match(/^\/([A-Za-z0-9_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/);
+  if (cmdMatch) {
+    await handleCommand(db, env, msg, cmdMatch[1].toLowerCase(), (cmdMatch[2] || "").trim());
+    return new Response("ok");
+  }
+
+  // Group tracking (24/7 — Mon to Sun, including weekends & holidays)
+  if (Number(msg.chat?.id || 0) >= 0) {
+    return new Response("ok");
+  }
+
+  const eventMs = msg.date ? Number(msg.date) * 1000 : Date.now();
+  const localDt = localNowDate(eventMs);
+  const nowIso = formatLocalISO(localDt);
+  const [winStart, winEnd] = getWindowBounds(localDt);
+  const gid = Number(msg.chat.id);
+  const gname = String(msg.chat.title || gid);
+  const tid = Number(msg.from.id);
+  const fullName = [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" ").trim() || msg.from.username || String(tid);
+  const uname = msg.from.username || null;
+
+  const { saUserId, region, dealer } = await ensureGroupAndUser(db, msg.chat, msg.from, nowIso);
+  const replied = msg.reply_to_message;
+  const sameReply = Boolean(replied && Number(replied.from?.id) === tid);
+
+  // 1. Photo or text sale form
+  const hasPhoto = Array.isArray(msg.photo) && msg.photo.length > 0;
+  if (hasPhoto || (text && !text.startsWith("/") && looksLikeSaleForm(text))) {
+    const rLoc = sameReply ? replied?.location : null;
+    const rLat = rLoc ? Number(rLoc.latitude) : null;
+    const rLon = rLoc ? Number(rLoc.longitude) : null;
+    const existing = await db
+      .prepare(`SELECT id FROM sale_photo_reports WHERE group_id = ? AND telegram_user_id = ? AND telegram_message_id = ? LIMIT 1`)
+      .bind(gid, tid, Number(msg.message_id))
+      .first();
+    if (existing) {
+      if (text) {
+        await db.prepare(`UPDATE sale_photo_reports SET caption = ? WHERE id = ?`).bind(text, existing.id).run();
+      }
+    } else {
+      await db
+        .prepare(
+          `INSERT INTO sale_photo_reports
+           (sa_user_id, telegram_user_id, group_id, group_name, name, username, caption, media_group_id, reply_lat, reply_lon, reply_map_link, telegram_message_id, replied_message_id, submitted_at, window_start, window_end)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          saUserId,
+          tid,
+          gid,
+          gname,
+          fullName,
+          uname,
+          text || null,
+          msg.media_group_id || null,
+          rLat,
+          rLon,
+          rLat !== null && rLon !== null ? `https://maps.google.com/?q=${rLat},${rLon}` : null,
+          Number(msg.message_id),
+          rLoc && replied ? Number(replied.message_id) : null,
+          nowIso,
+          winStart,
+          winEnd
+        )
+        .run();
+    }
+  }
+
+  // 2. GPS location pin
+  if (msg.location && msg.location.latitude != null && msg.location.longitude != null) {
+    const lat = Number(msg.location.latitude);
+    const lon = Number(msg.location.longitude);
+    const updateId = update.update_id ? Number(update.update_id) : null;
+    const dup = updateId
+      ? await db.prepare(`SELECT id FROM pin_history WHERE telegram_update_id = ? LIMIT 1`).bind(updateId).first()
+      : null;
+    if (!dup) {
+      const [prov, dist, comm] = await resolveGeoFromD1(db, lat, lon);
+      const linkedCaption = sameReply ? String(replied?.caption || replied?.text || "") : "";
+      const details = looksLikeSaleForm(linkedCaption) ? reportDetails(linkedCaption) : {};
+      const todayStart = `${localTodayStr(localDt)}T00:00:00`;
+      const prevPin = await db
+        .prepare(`SELECT lat, lon FROM pin_history WHERE telegram_user_id = ? AND group_id = ? AND COALESCE(event_at, pinned_at) >= ? ORDER BY COALESCE(event_at, pinned_at) DESC LIMIT 1`)
+        .bind(tid, gid, todayStart)
+        .first();
+      let legKm = 0.01;
+      if (prevPin) {
+        legKm = Math.max(0.01, Math.round(haversineKm(Number(prevPin.lat), Number(prevPin.lon), lat, lon) * 100) / 100);
+      }
+      await db
+        .prepare(
+          `INSERT INTO pin_history
+           (sa_user_id, telegram_user_id, group_id, group_name, name, username, lat, lon, map_link, pinned_at, event_at, outlet_name, reported_employee_id, telegram_update_id, region, dealer, province, district, commune, geo_checked, leg_km, window_start, window_end)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+        )
+        .bind(
+          saUserId,
+          tid,
+          gid,
+          gname,
+          fullName,
+          uname,
+          lat,
+          lon,
+          `https://maps.google.com/?q=${lat},${lon}`,
+          nowIso,
+          nowIso,
+          details["outlet name"] || null,
+          details.id || null,
+          updateId,
+          region || null,
+          dealer || null,
+          prov || null,
+          dist || null,
+          comm || null,
+          legKm,
+          winStart,
+          winEnd
+        )
+        .run();
+      await db
+        .prepare(`UPDATE sa_users SET lat = ?, lon = ?, "Map_Link" = ?, last_pin_at = ?, updated_at = ? WHERE telegram_user_id = ? AND group_id = ?`)
+        .bind(lat, lon, `https://maps.google.com/?q=${lat},${lon}`, nowIso, nowIso, tid, gid)
+        .run();
+    }
+  }
+
+  return new Response("ok");
+}
+
+/**
+ * Cloudflare Cron Trigger (every 5 minutes):
+ * - At 00:00-00:04 ICT: Daily reset + auto-resume missing-report follow-up on working days
+ * - During Mon-Fri working hours (08:20..11:40, 13:20..16:20 at :00/:20/:40): send missing-report alerts
+ */
+export async function handleCronScheduled(db, env) {
+  const now = localNowDate();
+  const today = localTodayStr(now);
+  const hour = now.getUTCHours();
+  const minute = now.getUTCMinutes();
+  const dow = now.getUTCDay(); // 0=Sun, 6=Sat
+  const isWeekday = dow >= 1 && dow <= 5;
+
+  // 1. Daily reset at 00:00–00:04 ICT
+  if (hour === 0 && minute < 5) {
+    await db.prepare(`UPDATE sa_users SET lat = NULL, lon = NULL, "Map_Link" = NULL, last_pin_at = NULL`).run();
+    if (isWeekday) {
+      const hol = await db.prepare(`SELECT id FROM public_holidays WHERE holiday_date = ? LIMIT 1`).bind(today).first();
+      if (!hol) {
+        await db.prepare(`UPDATE monitoring_preferences SET missing_report_followup_enabled = 1 WHERE id = 1`).run();
+      }
+    }
+    return;
+  }
+
+  // 2. 20-minute missing-report check (only at :00, :20, :40 on Mon-Fri non-holidays)
+  if (!isWeekday || minute % 20 !== 0) return;
+  const totalMins = hour * 60 + minute;
+  const inMorning = totalMins >= 8 * 60 + 20 && totalMins <= 11 * 60 + 40;
+  const inAfternoon = totalMins >= 13 * 60 + 20 && totalMins <= 16 * 60 + 20;
+  if (!inMorning && !inAfternoon) return;
+
+  const [prefs, hol] = await Promise.all([
+    db.prepare(`SELECT * FROM monitoring_preferences WHERE id = 1`).first(),
+    db.prepare(`SELECT id FROM public_holidays WHERE holiday_date = ? LIMIT 1`).bind(today).first(),
+  ]);
+  const nowIso = formatLocalISO(now);
+  if (hol) return;
+  if (prefs && (!prefs.alerts_enabled || prefs.missing_report_followup_enabled === 0)) return;
+  if (prefs?.bot_paused_until && prefs.bot_paused_until > nowIso) return;
+
+  const winEndDt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hour, minute, 0));
+  const winStartDt = new Date(winEndDt.getTime() - 20 * 60 * 1000);
+  const graceStart = formatLocalISO(new Date(winStartDt.getTime() - 5 * 60 * 1000));
+  const graceEnd = formatLocalISO(winEndDt);
+  const winStartIso = formatLocalISO(winStartDt);
+  const winEndIso = formatLocalISO(winEndDt);
+
+  const [groupsRes, usersRes, pinsRes, repsRes] = await db.batch([
+    db.prepare(`SELECT group_id, group_name FROM telegram_groups WHERE is_active = 1 AND group_id < 0`),
+    db.prepare(
+      `SELECT * FROM sa_users
+       WHERE is_from_list = 1 AND group_id < 0
+         AND (alert_active_from IS NULL OR alert_active_from <= ?)
+         AND (alert_paused_until IS NULL OR alert_paused_until < ? OR (alert_pause_start IS NOT NULL AND alert_pause_start > ?))`
+    ).bind(winStartIso, winStartIso, winEndIso),
+    db.prepare(`SELECT DISTINCT group_id, telegram_user_id FROM pin_history WHERE group_id < 0 AND COALESCE(event_at, pinned_at) >= ? AND COALESCE(event_at, pinned_at) <= ?`).bind(graceStart, graceEnd),
+    db.prepare(`SELECT DISTINCT group_id, telegram_user_id FROM sale_photo_reports WHERE group_id < 0 AND submitted_at >= ? AND submitted_at <= ?`).bind(graceStart, graceEnd),
+  ]);
+
+  const pinSet = new Set((pinsRes.results || []).map((r) => `${r.group_id}|${r.telegram_user_id}`));
+  const repSet = new Set((repsRes.results || []).map((r) => `${r.group_id}|${r.telegram_user_id}`));
+  const usersByGroup = new Map();
+  for (const u of usersRes.results || []) {
+    if (!usersByGroup.has(u.group_id)) usersByGroup.set(u.group_id, []);
+    usersByGroup.get(u.group_id).push(u);
+  }
+
+  const label = `${pad2(winStartDt.getUTCHours())}:${pad2(winStartDt.getUTCMinutes())} - ${pad2(hour)}:${pad2(minute)}`;
+  for (const g of groupsRes.results || []) {
+    const members = usersByGroup.get(g.group_id) || [];
+    const missing = members.filter((u) => {
+      const k = `${g.group_id}|${u.telegram_user_id}`;
+      return !(pinSet.has(k) && repSet.has(k));
+    });
+    if (!missing.length) continue;
+
+    const lines = [`⏰ <b>Missing Sale Photo / GPS (${label})</b>`];
+    for (const u of missing) {
+      const tag = u.Username ? `@${String(u.Username).replace(/^@/, "")}` : `<a href="tg://user?id=${u.telegram_user_id}">${u.Name}</a>`;
+      lines.push(`• ${tag}`);
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO missing_sale_photo_alerts
+           (telegram_user_id, group_id, group_name, name, username, region, dealer, position, missed_at, window_start, window_end)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(u.telegram_user_id, g.group_id, g.group_name, u.Name, u.Username || null, u.region || null, u.dealer || null, u.position || "SA", nowIso, winStartIso, winEndIso)
+        .run();
+    }
+    await tgCall(env, "sendMessage", {
+      chat_id: g.group_id,
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+      text: lines.join("\n"),
+    });
+  }
+}

@@ -1,0 +1,231 @@
+// cloudflare-worker/worker.js
+// 100% Cloudflare-Native Dashboard-SA Production Worker (Workers + D1 + KV Static Assets + Telegram Webhook + Cron)
+// Zero Render, Zero Aiven — $0/month on Cloudflare Free Tier.
+
+import {
+  handleActivity,
+  handleAnalytics,
+  handleLiveMap,
+  handleMissingReport,
+  handleReportDaily,
+  handleReportDailyExport,
+  handleReportDailyProducts,
+  handleReportDailyProductsExport,
+  handleRoadRoute,
+} from "./api_reports.js";
+import { handleCrudMutation, handleProfilePhoto, handleWorkspace } from "./api_workspace.js";
+import { jsonResponse } from "./helpers.js";
+import { handleCronScheduled, handleTelegramWebhook } from "./telegram_bot.js";
+
+const ALL_TABLES = [
+  "applied_sa_masters",
+  "controller_group_assignments",
+  "dealer_locations",
+  "incident_memory",
+  "missing_sale_photo_alerts",
+  "monitoring_preferences",
+  "pin_history",
+  "products",
+  "public_holidays",
+  "regional_controllers",
+  "sa_alert_exclusions",
+  "sa_list",
+  "sa_users",
+  "sale_photo_reports",
+  "telegram_groups",
+  "voice_reason_history",
+];
+
+function contentTypeFor(path) {
+  if (path.endsWith(".html")) return "text/html; charset=utf-8";
+  if (path.endsWith(".js") || path.endsWith(".mjs")) return "application/javascript; charset=utf-8";
+  if (path.endsWith(".css")) return "text/css; charset=utf-8";
+  if (path.endsWith(".svg")) return "image/svg+xml";
+  if (path.endsWith(".png")) return "image/png";
+  if (path.endsWith(".jpg") || path.endsWith(".jpeg")) return "image/jpeg";
+  if (path.endsWith(".woff2")) return "font/woff2";
+  if (path.endsWith(".woff")) return "font/woff";
+  if (path.endsWith(".json")) return "application/json; charset=utf-8";
+  if (path.endsWith(".ico")) return "image/x-icon";
+  return "application/octet-stream";
+}
+
+async function serveStaticAsset(pathname, env) {
+  if (!env.ASSETS_KV) return null;
+  const key = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  const isBinary = /\.(png|jpg|jpeg|woff2|woff|ico|webp)$/i.test(key);
+  const val = await env.ASSETS_KV.get(key, isBinary ? "arrayBuffer" : "text");
+  if (val === null) return null;
+  const isImmutable = key.startsWith("assets/");
+  return new Response(val, {
+    status: 200,
+    headers: {
+      "Content-Type": contentTypeFor(key),
+      "Cache-Control": isImmutable ? "public, max-age=31536000, immutable" : "no-cache",
+      "X-Powered-By": "Cloudflare-Workers-KV",
+    },
+  });
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method;
+
+    try {
+      // 1. Health & Diagnostics
+      if (path === "/healthz") {
+        return jsonResponse({ status: "ok", runtime: "cloudflare-workers-d1" });
+      }
+      if (path === "/cf-health") {
+        return jsonResponse({
+          ok: true,
+          service: "dashboard-sa-cloudflare-native",
+          d1_bound: Boolean(env.DB),
+          kv_bound: Boolean(env.ASSETS_KV),
+          telegram_configured: Boolean(env.TELEGRAM_BOT_TOKEN),
+          colo: request.cf?.colo || "unknown",
+          time: new Date().toISOString(),
+        });
+      }
+      if (path === "/cf-d1-status") {
+        const stmts = ALL_TABLES.map((t) => env.DB.prepare(`SELECT '${t}' AS tbl, COUNT(*) AS cnt FROM "${t}"`));
+        const results = await env.DB.batch(stmts);
+        const counts = {};
+        let totalRows = 0;
+        for (const r of results) {
+          const row = r.results?.[0];
+          if (row) {
+            counts[row.tbl] = Number(row.cnt || 0);
+            totalRows += Number(row.cnt || 0);
+          }
+        }
+        return jsonResponse({
+          ok: true,
+          database: "dashboard-sa-db",
+          total_tables: ALL_TABLES.length,
+          total_rows: totalRows,
+          tables: counts,
+          checked_at: new Date().toISOString(),
+        });
+      }
+      if (path === "/cf-d1-sync" && method === "POST") {
+        const token = request.headers.get("X-Sync-Secret") || "";
+        if (!env.SYNC_SECRET || token !== env.SYNC_SECRET) {
+          return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
+        }
+        const body = await request.json();
+        const statements = Array.isArray(body?.statements) ? body.statements : [];
+        if (!statements.length) return jsonResponse({ ok: true, executed: 0 });
+        const prepared = statements.map((item) =>
+          typeof item === "string"
+            ? env.DB.prepare(item)
+            : env.DB.prepare(item.sql).bind(...(Array.isArray(item.params) ? item.params : []))
+        );
+        await env.DB.batch(prepared);
+        return jsonResponse({ ok: true, executed: prepared.length });
+      }
+      if (path === "/cf-kv-upload" && method === "POST") {
+        const token = request.headers.get("X-Sync-Secret") || "";
+        if (!env.SYNC_SECRET || token !== env.SYNC_SECRET) {
+          return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
+        }
+        const key = url.searchParams.get("key") || "";
+        if (!key || !env.ASSETS_KV) return jsonResponse({ ok: false, error: "Missing key or ASSETS_KV" }, 400);
+        const buf = await request.arrayBuffer();
+        await env.ASSETS_KV.put(key, buf);
+        return jsonResponse({ ok: true, key, bytes: buf.byteLength });
+      }
+
+      // 2. Telegram Webhook
+      if (path === "/telegram/webhook" && method === "POST") {
+        return await handleTelegramWebhook(request, env.DB, env);
+      }
+
+      // 3. Dashboard API Routes (100% Cloudflare D1)
+      if (path === "/api/mode" && method === "GET") {
+        return jsonResponse({ preview: false, auth_required: false });
+      }
+      if (path === "/api/workspace" && method === "GET") {
+        return jsonResponse(await handleWorkspace(env.DB));
+      }
+      if (path.startsWith("/api/profile-photo/") && method === "GET") {
+        const tid = path.slice("/api/profile-photo/".length);
+        return await handleProfilePhoto(tid, env, ctx, request.url);
+      }
+      if (path === "/api/live-map" && method === "GET") {
+        return jsonResponse(
+          await handleLiveMap(env.DB, url.searchParams.get("day"), url.searchParams.get("from_date"), url.searchParams.get("to_date"))
+        );
+      }
+      if (path === "/api/live-map/areas" && method === "GET") {
+        return jsonResponse({ type: "FeatureCollection", features: [] });
+      }
+      if (path === "/api/live-map/road-route" && method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        return jsonResponse(await handleRoadRoute(body));
+      }
+      if (path === "/api/report-daily" && method === "GET") {
+        return jsonResponse(await handleReportDaily(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date")));
+      }
+      if (path === "/api/report-daily/export" && method === "GET") {
+        return await handleReportDailyExport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"));
+      }
+      if (path === "/api/report-daily/products" && method === "GET") {
+        return jsonResponse(await handleReportDailyProducts(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date")));
+      }
+      if (path === "/api/report-daily/products/export" && method === "GET") {
+        return await handleReportDailyProductsExport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"));
+      }
+      if (path === "/api/analytics" && method === "GET") {
+        return jsonResponse(
+          await handleAnalytics(
+            env.DB,
+            url.searchParams.get("days") || 7,
+            url.searchParams.get("from_date"),
+            url.searchParams.get("to_date")
+          )
+        );
+      }
+      if (path === "/api/activity" && method === "GET") {
+        return jsonResponse(
+          await handleActivity(
+            env.DB,
+            url.searchParams.get("days") || 7,
+            url.searchParams.get("kind") || "all",
+            url.searchParams.get("page") || 1,
+            url.searchParams.get("size") || 10,
+            url.searchParams.get("from_date"),
+            url.searchParams.get("to_date")
+          )
+        );
+      }
+      if (path === "/api/missing-report" && method === "GET") {
+        return jsonResponse(await handleMissingReport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date")));
+      }
+
+      if (path.startsWith("/api/")) {
+        const crudResp = await handleCrudMutation(request, url, env.DB, env);
+        if (crudResp) return crudResp;
+        return jsonResponse({ detail: `Endpoint not found: ${method} ${path}` }, 404);
+      }
+
+      // 4. Serve Vue 3 SPA Static Assets directly from Cloudflare KV
+      if (method === "GET" || method === "HEAD") {
+        const asset = await serveStaticAsset(path, env);
+        if (asset) return asset;
+        const indexHtml = await serveStaticAsset("/", env);
+        if (indexHtml) return indexHtml;
+      }
+
+      return new Response("Not Found", { status: 404 });
+    } catch (err) {
+      return jsonResponse({ detail: String(err?.message || err) }, 500);
+    }
+  },
+
+  async scheduled(_controller, env, ctx) {
+    ctx.waitUntil(handleCronScheduled(env.DB, env));
+  },
+};
