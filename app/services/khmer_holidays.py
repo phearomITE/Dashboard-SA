@@ -33,15 +33,17 @@ LUNAR_CAMBODIA_HOLIDAYS: dict[date, str] = {
     date(2025, 11, 4): "Water Festival / Bon Om Touk (Day 1)",
     date(2025, 11, 5): "Water Festival / Bon Om Touk (Day 2)",
     date(2025, 11, 6): "Water Festival / Bon Om Touk (Day 3)",
-    # 2026
-    date(2026, 5, 1): "Visak Bochea Day / International Labour Day",
-    date(2026, 5, 5): "Royal Ploughing Ceremony",
-    date(2026, 10, 10): "Pchum Ben Festival (Day 1)",
-    date(2026, 10, 11): "Pchum Ben Festival (Day 2)",
-    date(2026, 10, 12): "Pchum Ben Festival (Day 3)",
-    date(2026, 11, 23): "Water Festival / Bon Om Touk (Day 1)",
-    date(2026, 11, 24): "Water Festival / Bon Om Touk (Day 2)",
-    date(2026, 11, 25): "Water Festival / Bon Om Touk (Day 3)",
+    # 2026 (Official 21-day Announcement: Jan 7, May 5 & Sep 24 substituted into Feb 17-18-19 Chinese New Year)
+    date(2026, 2, 17): "Chinese New Year (Substitute Day 1)",
+    date(2026, 2, 18): "Chinese New Year (Substitute Day 2)",
+    date(2026, 2, 19): "Chinese New Year (Substitute Day 3)",
+    date(2026, 5, 1): "International Labor Day and Visak Bochea Ceremony",
+    date(2026, 10, 10): "Pchum Ben Days (Day 1)",
+    date(2026, 10, 11): "Pchum Ben Days (Day 2)",
+    date(2026, 10, 12): "Pchum Ben Days (Day 3)",
+    date(2026, 11, 23): "Water Festival Day (Day 1)",
+    date(2026, 11, 24): "Water Festival Day (Day 2)",
+    date(2026, 11, 25): "Water Festival Day (Day 3)",
     # 2027
     date(2027, 5, 20): "Visak Bochea Day",
     date(2027, 5, 24): "Royal Ploughing Ceremony",
@@ -76,9 +78,19 @@ def _parse_extra_holidays(raw: str | None) -> set[date]:
     return dates
 
 
+# Dates substituted in a specific year (so they are NOT holidays in that year).
+SUBSTITUTED_OUT_HOLIDAYS: set[date] = {
+    date(2026, 1, 7),
+    date(2026, 5, 5),
+    date(2026, 9, 24),
+}
+
+
 def cambodia_holiday_name(target: date | datetime, *, extra_holidays_csv: str = "") -> str | None:
     """Return the Cambodia public holiday name if target falls on a holiday, else None."""
     day = target.date() if isinstance(target, datetime) else target
+    if day in SUBSTITUTED_OUT_HOLIDAYS:
+        return None
     if day in LUNAR_CAMBODIA_HOLIDAYS:
         return LUNAR_CAMBODIA_HOLIDAYS[day]
     fixed = FIXED_CAMBODIA_HOLIDAYS.get((day.month, day.day))
@@ -98,9 +110,11 @@ def holidays_for_year(year: int, *, extra_holidays_csv: str = "") -> list[tuple[
     """Return all official Cambodia public holidays for a given calendar year, sorted by date."""
     by_date: dict[date, str] = {}
     for (month, day_num), name in FIXED_CAMBODIA_HOLIDAYS.items():
-        by_date[date(year, month, day_num)] = name
+        d = date(year, month, day_num)
+        if d not in SUBSTITUTED_OUT_HOLIDAYS:
+            by_date[d] = name
     for d, name in LUNAR_CAMBODIA_HOLIDAYS.items():
-        if d.year == year:
+        if d.year == year and d not in SUBSTITUTED_OUT_HOLIDAYS:
             by_date[d] = name
     for d in _parse_extra_holidays(extra_holidays_csv):
         if d.year == year:
