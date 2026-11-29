@@ -268,6 +268,7 @@ async function runHermesD1Guard(db, env, usage) {
     const usage = await getD1UsageStats(db, env, sizeAfterBytes, totalRows);
     const guardActions = await runHermesD1Guard(db, env, usage);
 
+    const dotFor = (pct) => (pct >= 80 ? "🔴" : pct >= 65 ? "🟡" : "🟢");
     const statusDot =
       usage.storagePct >= 80 || usage.readPct >= 80 || usage.writePct >= 80
         ? "🔴"
@@ -281,29 +282,27 @@ async function runHermesD1Guard(db, env, usage) {
         return `• <code>${t.name}</code>: ${estMb} MB (${t.rows} rows)`;
       })
       .join("\n");
-    const guardNote = guardActions.length
-      ? `\n🛡️ <b>Hermes Auto-Guard (≥80%):</b>\n• ${guardActions.join("\n• ")}\n`
-      : `\n🛡️ <b>Hermes Auto-Guard (≥80%):</b> Active &amp; Normal\n`;
+    const guardStatus = guardActions.length
+      ? guardActions.join("; ")
+      : "Normal (Auto-Protect &gt;= 80%)";
+    const meteredDisp =
+      usage.meteredKbMo >= 1024
+        ? `${(usage.meteredKbMo / 1024).toFixed(2)} MB-mo`
+        : `${usage.meteredKbMo.toFixed(2)} kB-mo`;
 
     return reply(
       `${statusDot} <b>ទំហំ Database &amp; Server Resources</b>\n` +
-        `ទំហំប្រើប្រាស់ (DB Used): <b>${usage.totalMb.toFixed(2)} MB / 5 GB (${usage.storagePct.toFixed(2)}%)</b>\n` +
+        `ទំហំប្រើប្រាស់ (DB Used): <b>${usage.totalMb.toFixed(2)} MB / 5,000 MB (${usage.storagePct.toFixed(2)}%)</b>\n` +
         `ប្រភេទ Database: <b>Cloudflare D1 (APAC)</b> · Tables: <b>16</b>\n\n` +
-        `<b>📊 Cloudflare D1 Usage (Daily Free Tier):</b>\n` +
-        `• Total databases: <b>${usage.totalDatabases} / ${usage.maxDatabases}</b>\n` +
-        `• Rows read: <b>${fmtCount(usage.rowsRead)} / 5M (${usage.readPct.toFixed(1)}%)</b>\n` +
-        `• Rows written: <b>${fmtCount(usage.rowsWritten)} / 100k (${usage.writePct.toFixed(1)}%)</b>\n` +
-        `• Total storage: <b>${usage.totalMb.toFixed(2)} MB / 5 GB</b>\n` +
-        `• Metered storage: <b>${usage.meteredKbMo.toFixed(2)} kB-mo</b>\n` +
-        `${guardNote}\n` +
-        `<b>ធនធាន Server (Cloudflare Workers Edge):</b>\n` +
-        `🟢 Runtime: <b>Cloudflare Workers (Serverless · 0ms Cold Start)</b>\n` +
-        `🟢 Plan: <b>Free Tier ($0/mo · 100k req/day · 5 GB D1)</b>\n` +
-        `🟢 Webhook &amp; Cron: <b>Active (24/7 Edge)</b>\n\n` +
+        `<b>Cloudflare D1 Quota &amp; Usage (Daily UTC):</b>\n` +
+        `${dotFor((usage.totalDatabases / usage.maxDatabases) * 100)} Total databases: <b>${usage.totalDatabases} / ${usage.maxDatabases} (${Math.round((usage.totalDatabases / usage.maxDatabases) * 100)}%)</b>\n` +
+        `${dotFor(usage.readPct)} Rows read: <b>${Math.round(usage.rowsRead).toLocaleString("en-US")} / 5,000,000 (${usage.readPct.toFixed(2)}%)</b>\n` +
+        `${dotFor(usage.writePct)} Rows written: <b>${Math.round(usage.rowsWritten).toLocaleString("en-US")} / 100,000 (${usage.writePct.toFixed(2)}%)</b>\n` +
+        `${dotFor(usage.storagePct)} Total storage: <b>${usage.totalMb.toFixed(2)} MB / 5 GB (${usage.storagePct.toFixed(2)}%)</b>\n` +
+        `🟢 Metered storage: <b>${meteredDisp}</b>\n` +
+        `🛡️ Hermes Quota Guard: <b>${guardStatus}</b>\n\n` +
         `<b>តារាងធំបំផុត (Top Tables):</b>\n` +
-        `${tableLines}\n\n` +
-        `✅ គ្មានតារាងដែលមិនប្រើប្រាស់ទេ (0 unused tables).\n\n` +
-        `💡 ប្រើ /db_purge ដើម្បីសម្អាត Log ចាស់ៗដោយសុវត្ថិភាព។`
+        `${tableLines}`
     );
   }
   if (cmd === "db_purge") {
