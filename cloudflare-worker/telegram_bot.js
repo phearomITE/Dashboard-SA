@@ -131,6 +131,122 @@ async function handleCommand(db, env, msg, cmd, argsText) {
         `📊 Report Daily: https://dashboard-sa.dashboard-sa-kh.workers.dev/#report-daily`
     );
   }
+function fmtCount(n, unit = "") {
+  const v = Number(n || 0);
+  if (v >= 1e6) return `${(v / 1e6).toFixed(2)}M${unit}`;
+  if (v >= 1e3) return `${(v / 1e3).toFixed(2)}k${unit}`;
+  return `${v}${unit}`;
+}
+
+async function getD1UsageStats(db, env, sizeAfterBytes = 0, fallbackRows = 1) {
+  const utcToday = new Date().toISOString().slice(0, 10);
+  let rowsRead = 0;
+  let rowsWritten = 0;
+  let totalMb = sizeAfterBytes > 0 ? sizeAfterBytes / (1024 * 1024) : fallbackRows * 0.00095;
+  let meteredKbMo = totalMb * 4.16;
+
+  // 1. Check in-KV accumulated D1 meta counters for today
+  if (env.ASSETS_KV) {
+    const raw = await env.ASSETS_KV.get(`_d1_usage:${utcToday}`, "json").catch(() => null);
+    if (raw) {
+      rowsRead = Number(raw.rowsRead || 0);
+      rowsWritten = Number(raw.rowsWritten || 0);
+    }
+  }
+
+  // 2. If CF_API_TOKEN is configured, fetch exact account-wide Cloudflare GraphQL D1 metrics
+  if (env.CF_API_TOKEN && env.CF_ACCOUNT_ID) {
+    try {
+      const gql = `query($acc: String!, $db: String!, $d: Date!) {
+        viewer {
+          accounts(filter: { accountTag: $acc }) {
+            d1AnalyticsAdaptiveGroups(limit: 1, filter: { databaseId: $db, date: $d }) {
+              sum { rowsRead rowsWritten }
+            }
+            d1StorageAdaptiveGroups(limit: 1, filter: { databaseId: $db }, orderBy: [datetime_DESC]) {
+              max { databaseSizeBytes }
+            }
+          }
+        }
+      }`;
+      const gResp = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.CF_API_TOKEN}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          query: gql,
+          variables: { acc: env.CF_ACCOUNT_ID, db: env.CF_D1_ID || "1fcc3e84-c6a4-4fb5-b5f4-952aeecea7d2", d: utcToday },
+        }),
+      });
+      const gJson = await gResp.json().catch(() => null);
+      const accData = gJson?.data?.viewer?.accounts?.[0];
+      const sum = accData?.d1AnalyticsAdaptiveGroups?.[0]?.sum;
+      const st = accData?.d1StorageAdaptiveGroups?.[0]?.max;
+      if (sum) {
+        rowsRead = Math.max(rowsRead, Number(sum.rowsRead || 0));
+        rowsWritten = Math.max(rowsWritten, Number(sum.rowsWritten || 0));
+      }
+      if (st?.databaseSizeBytes) {
+        totalMb = Number(st.databaseSizeBytes) / (1024 * 1024);
+        meteredKbMo = totalMb * 4.16;
+      }
+    } catch {
+      // Ignore GraphQL errors and use KV/meta fallback
+    }
+  }
+
+  const readPct = Math.min(999, (rowsRead / 5_000_000) * 100);
+  const writePct = Math.min(999, (rowsWritten / 100_000) * 100);
+  const storagePct = Math.min(100, (totalMb / 5000.0) * 100);
+  return {
+    totalDatabases: 1,
+    maxDatabases: 10,
+    rowsRead,
+    rowsWritten,
+    readPct,
+    writePct,
+    totalMb,
+    storagePct,
+    meteredKbMo,
+  };
+}
+
+async function runHermesD1Guard(db, env, usage) {
+  if (!env.ASSETS_KV) return [];
+  const actions = [];
+  const utcToday = new Date().toISOString().slice(0, 10);
+
+  if (usage.readPct >= 80) {
+    await env.ASSETS_KV.put("_hermes:high_read_mode", "1", { expirationTtl: 3600 }).catch(() => {});
+    actions.push(`Rows Read ${usage.readPct.toFixed(1)}% (>=80%) -> Enabled 5-min Aggressive Edge Cache`);
+  }
+  if (usage.writePct >= 80) {
+    await env.ASSETS_KV.put("_hermes:high_write_mode", "1", { expirationTtl: 3600 }).catch(() => {});
+    actions.push(`Rows Written ${usage.writePct.toFixed(1)}% (>=80%) -> Enabled Write-Saver Mode`);
+  }
+  if (usage.storagePct >= 80) {
+    const cutoff = `${addDaysStr(localTodayStr(), -30)}T00:00:00`;
+    const [mRes, vRes] = await db.batch([
+      db.prepare(`DELETE FROM missing_sale_photo_alerts WHERE missed_at < ?`).bind(cutoff),
+      db.prepare(`DELETE FROM voice_reason_history WHERE received_at < ?`).bind(cutoff),
+    ]);
+    const purged = (mRes.meta?.changes || 0) + (vRes.meta?.changes || 0);
+    actions.push(`Storage ${usage.storagePct.toFixed(1)}% (>=80%) -> Auto-purged ${purged} old log rows (>30d)`);
+  }
+
+  if (actions.length) {
+    const dedupeKey = `_hermes:d1_alert:${utcToday}:${Math.floor(Date.now() / (2 * 3600 * 1000))}`;
+    const already = await env.ASSETS_KV.get(dedupeKey).catch(() => null);
+    if (!already) {
+      await env.ASSETS_KV.put(dedupeKey, "1", { expirationTtl: 7200 }).catch(() => {});
+      await sendHermesAlert(db, env, "d1_quota_guard", actions.join(" | "));
+    }
+  }
+  return actions;
+}
+
   if (cmd === "db_size" || cmd === "hermes_status") {
     const topTableNames = [
       "sale_photo_reports",
@@ -143,85 +259,43 @@ async function handleCommand(db, env, msg, cmd, argsText) {
       "telegram_groups",
     ];
     const tblRes = await db.batch(topTableNames.map((t) => db.prepare(`SELECT COUNT(*) AS c FROM "${t}"`)));
-    // Cloudflare D1 provides exact database size in bytes via result.meta.size_after (PRAGMA is blocked on D1)
     const sizeAfterBytes = Number(tblRes[0]?.meta?.size_after || 0);
     const rowCounts = topTableNames.map((name, idx) => ({
       name,
       rows: Number(tblRes[idx]?.results?.[0]?.c || 0),
     }));
     const totalRows = Math.max(1, rowCounts.reduce((s, r) => s + r.rows, 0));
-    let totalMb = sizeAfterBytes > 0 ? sizeAfterBytes / (1024 * 1024) : (totalRows * 0.00095);
-    const quotaMb = 5000.0;
+    const usage = await getD1UsageStats(db, env, sizeAfterBytes, totalRows);
+    const guardActions = await runHermesD1Guard(db, env, usage);
 
-    // Optional live Cloudflare GraphQL D1 daily usage (Rows read, Rows written, Storage)
-    let rowsReadStr = "— / 5M";
-    let rowsWrittenStr = "— / 100k";
-    let meteredStr = "—";
-    if (env.CF_API_TOKEN && env.CF_ACCOUNT_ID) {
-      try {
-        const utcToday = new Date().toISOString().slice(0, 10);
-        const gql = `query($acc: String!, $db: String!, $d: Date!) {
-          viewer {
-            accounts(filter: { accountTag: $acc }) {
-              d1AnalyticsAdaptiveGroups(limit: 1, filter: { databaseId: $db, date: $d }) {
-                sum { rowsRead rowsWritten }
-              }
-              d1StorageAdaptiveGroups(limit: 1, filter: { databaseId: $db }, orderBy: [datetime_DESC]) {
-                max { databaseSizeBytes }
-              }
-            }
-          }
-        }`;
-        const gResp = await fetch("https://api.cloudflare.com/client/v4/graphql", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${env.CF_API_TOKEN}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            query: gql,
-            variables: { acc: env.CF_ACCOUNT_ID, db: env.CF_D1_ID || "1fcc3e84-c6a4-4fb5-b5f4-952aeecea7d2", d: utcToday },
-          }),
-        });
-        const gJson = await gResp.json().catch(() => null);
-        const accData = gJson?.data?.viewer?.accounts?.[0];
-        const sum = accData?.d1AnalyticsAdaptiveGroups?.[0]?.sum;
-        const st = accData?.d1StorageAdaptiveGroups?.[0]?.max;
-        if (sum) {
-          const rr = Number(sum.rowsRead || 0);
-          const rw = Number(sum.rowsWritten || 0);
-          rowsReadStr = `${rr >= 1e6 ? (rr / 1e6).toFixed(2) + "M" : rr >= 1e3 ? (rr / 1e3).toFixed(2) + "k" : rr} / 5M`;
-          rowsWrittenStr = `${rw >= 1e3 ? (rw / 1e3).toFixed(2) + "k" : rw} / 100k`;
-        }
-        if (st?.databaseSizeBytes) {
-          totalMb = Number(st.databaseSizeBytes) / (1024 * 1024);
-          meteredStr = `${(totalMb * 4.16).toFixed(2)} kB-mo`;
-        }
-      } catch {
-        // Ignore GraphQL errors and use D1 meta fallback
-      }
-    }
-
-    const pct = Math.min(100, (totalMb / quotaMb) * 100);
-    const statusDot = pct >= 85 ? "🔴" : pct >= 65 ? "🟡" : "🟢";
+    const statusDot =
+      usage.storagePct >= 80 || usage.readPct >= 80 || usage.writePct >= 80
+        ? "🔴"
+        : usage.readPct >= 65 || usage.writePct >= 65
+        ? "🟡"
+        : "🟢";
     const tableLines = rowCounts
       .sort((a, b) => b.rows - a.rows)
       .map((t) => {
-        const estMb = (totalMb * (t.rows / totalRows)).toFixed(3);
+        const estMb = (usage.totalMb * (t.rows / totalRows)).toFixed(3);
         return `• <code>${t.name}</code>: ${estMb} MB (${t.rows} rows)`;
       })
       .join("\n");
+    const guardNote = guardActions.length
+      ? `\n🛡️ <b>Hermes Auto-Guard (≥80%):</b>\n• ${guardActions.join("\n• ")}\n`
+      : `\n🛡️ <b>Hermes Auto-Guard (≥80%):</b> Active &amp; Normal\n`;
 
     return reply(
       `${statusDot} <b>ទំហំ Database &amp; Server Resources</b>\n` +
-        `ទំហំប្រើប្រាស់ (DB Used): <b>${totalMb.toFixed(2)} MB / 5 GB (${pct.toFixed(2)}%)</b>\n` +
+        `ទំហំប្រើប្រាស់ (DB Used): <b>${usage.totalMb.toFixed(2)} MB / 5 GB (${usage.storagePct.toFixed(2)}%)</b>\n` +
         `ប្រភេទ Database: <b>Cloudflare D1 (APAC)</b> · Tables: <b>16</b>\n\n` +
         `<b>📊 Cloudflare D1 Usage (Daily Free Tier):</b>\n` +
-        `• Total databases: <b>1 / 10</b>\n` +
-        `• Rows read: <b>${rowsReadStr}</b>\n` +
-        `• Rows written: <b>${rowsWrittenStr}</b>\n` +
-        `• Total storage: <b>${totalMb.toFixed(2)} MB / 5 GB</b>\n` +
-        `• Metered storage: <b>${meteredStr}</b>\n\n` +
+        `• Total databases: <b>${usage.totalDatabases} / ${usage.maxDatabases}</b>\n` +
+        `• Rows read: <b>${fmtCount(usage.rowsRead)} / 5M (${usage.readPct.toFixed(1)}%)</b>\n` +
+        `• Rows written: <b>${fmtCount(usage.rowsWritten)} / 100k (${usage.writePct.toFixed(1)}%)</b>\n` +
+        `• Total storage: <b>${usage.totalMb.toFixed(2)} MB / 5 GB</b>\n` +
+        `• Metered storage: <b>${usage.meteredKbMo.toFixed(2)} kB-mo</b>\n` +
+        `${guardNote}\n` +
         `<b>ធនធាន Server (Cloudflare Workers Edge):</b>\n` +
         `🟢 Runtime: <b>Cloudflare Workers (Serverless · 0ms Cold Start)</b>\n` +
         `🟢 Plan: <b>Free Tier ($0/mo · 100k req/day · 5 GB D1)</b>\n` +
@@ -500,6 +574,13 @@ export async function handleCronScheduled(db, env) {
     return;
   }
 
+  // 1b. Hermes D1 Quota Monitor every 30 minutes (auto-protects at >= 80%)
+  if (minute % 30 === 0) {
+    const sample = await db.prepare(`SELECT COUNT(*) AS c FROM sale_photo_reports`).first().catch(() => null);
+    const usage = await getD1UsageStats(db, env, Number(sample?.meta?.size_after || 0), 43000);
+    await runHermesD1Guard(db, env, usage);
+  }
+
   // 2. 20-minute missing-report check (only at :00, :20, :40 on Mon-Fri non-holidays)
   if (!isWeekday || minute % 20 !== 0) return;
   const totalMins = hour * 60 + minute;
@@ -531,7 +612,7 @@ export async function handleCronScheduled(db, env) {
          AND (alert_active_from IS NULL OR alert_active_from <= ?)
          AND (alert_paused_until IS NULL OR alert_paused_until < ? OR (alert_pause_start IS NOT NULL AND alert_pause_start > ?))`
     ).bind(winStartIso, winStartIso, winEndIso),
-    db.prepare(`SELECT DISTINCT group_id, telegram_user_id FROM pin_history WHERE group_id < 0 AND COALESCE(event_at, pinned_at) >= ? AND COALESCE(event_at, pinned_at) <= ?`).bind(graceStart, graceEnd),
+    db.prepare(`SELECT DISTINCT group_id, telegram_user_id FROM pin_history WHERE group_id < 0 AND pinned_at >= ? AND pinned_at <= ?`).bind(graceStart, graceEnd),
     db.prepare(`SELECT DISTINCT group_id, telegram_user_id FROM sale_photo_reports WHERE group_id < 0 AND submitted_at >= ? AND submitted_at <= ?`).bind(graceStart, graceEnd),
   ]);
 

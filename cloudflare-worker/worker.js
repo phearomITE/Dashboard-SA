@@ -77,6 +77,75 @@ const EDGE_CACHEABLE_API = new Set([
 ]);
 
 const MEM_API_CACHE = new Map();
+let pendingReads = 0;
+let pendingWrites = 0;
+let lastUsageFlushMs = 0;
+
+function wrapDbWithUsageTracker(db, env, ctx) {
+  if (!db || !env.ASSETS_KV) return db;
+  const recordMeta = (meta) => {
+    if (!meta) return;
+    pendingReads += Number(meta.rows_read || 0);
+    pendingWrites += Number(meta.rows_written || 0);
+  };
+  const flushIfNeeded = () => {
+    const now = Date.now();
+    if ((pendingReads === 0 && pendingWrites === 0) || now - lastUsageFlushMs < 15000) return;
+    const addR = pendingReads;
+    const addW = pendingWrites;
+    pendingReads = 0;
+    pendingWrites = 0;
+    lastUsageFlushMs = now;
+    const key = `_d1_usage:${new Date().toISOString().slice(0, 10)}`;
+    ctx.waitUntil(
+      env.ASSETS_KV.get(key, "json")
+        .then((cur) =>
+          env.ASSETS_KV.put(
+            key,
+            JSON.stringify({
+              rowsRead: Number(cur?.rowsRead || 0) + addR,
+              rowsWritten: Number(cur?.rowsWritten || 0) + addW,
+            }),
+            { expirationTtl: 172800 }
+          )
+        )
+        .catch(() => {})
+    );
+  };
+  const wrapStmt = (stmt) =>
+    new Proxy(stmt, {
+      get(target, prop) {
+        if (prop === "bind") {
+          return (...args) => wrapStmt(target.bind(...args));
+        }
+        if (prop === "first" || prop === "all" || prop === "run") {
+          return async (...args) => {
+            const res = await target[prop](...args);
+            recordMeta(res?.meta);
+            flushIfNeeded();
+            return res;
+          };
+        }
+        return Reflect.get(target, prop);
+      },
+    });
+  return new Proxy(db, {
+    get(target, prop) {
+      if (prop === "prepare") {
+        return (sql) => wrapStmt(target.prepare(sql));
+      }
+      if (prop === "batch") {
+        return async (stmts) => {
+          const res = await target.batch(stmts);
+          if (Array.isArray(res)) res.forEach((r) => recordMeta(r?.meta));
+          flushIfNeeded();
+          return res;
+        };
+      }
+      return Reflect.get(target, prop);
+    },
+  });
+}
 
 async function cachedApiJson(request, env, ctx, ttlSeconds, computeFn) {
   const nowMs = Date.now();
@@ -96,9 +165,11 @@ async function cachedApiJson(request, env, ctx, ttlSeconds, computeFn) {
     });
   }
 
-  // L2: Shared Cloudflare KV cache across all isolates (prevents D1 reads on cold isolates)
+  // L2: Shared Cloudflare KV cache across all isolates (extends to 300s if Hermes High-Read Guard is active)
   const kvKey = `_api:${memKey}`;
   if (env.ASSETS_KV) {
+    const highRead = await env.ASSETS_KV.get("_hermes:high_read_mode", "text").catch(() => null);
+    if (highRead) ttlSeconds = Math.max(ttlSeconds, 300);
     const kvBody = await env.ASSETS_KV.get(kvKey, "text").catch(() => null);
     if (kvBody) {
       if (MEM_API_CACHE.size > 64) MEM_API_CACHE.clear();
@@ -142,6 +213,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
+    const db = wrapDbWithUsageTracker(env.DB, env, ctx);
 
     try {
       // 1. Health & Diagnostics
@@ -210,15 +282,15 @@ export default {
 
       // 2. Telegram Webhook
       if (path === "/telegram/webhook" && method === "POST") {
-        return await handleTelegramWebhook(request, env.DB, env);
+        return await handleTelegramWebhook(request, db, env);
       }
 
-      // 3. Dashboard API Routes (100% Cloudflare D1 + 20s Edge Cache for instant page switching)
+      // 3. Dashboard API Routes (100% Cloudflare D1 + 60s Edge Cache for instant page switching)
       if (path === "/api/mode" && method === "GET") {
         return jsonResponse({ preview: false, auth_required: false });
       }
       if (path === "/api/workspace" && method === "GET") {
-        return await cachedApiJson(request, env, ctx, 60, () => handleWorkspace(env.DB));
+        return await cachedApiJson(request, env, ctx, 60, () => handleWorkspace(db));
       }
       if (path.startsWith("/api/profile-photo/") && method === "GET") {
         const tid = path.slice("/api/profile-photo/".length);
@@ -226,7 +298,7 @@ export default {
       }
       if (path === "/api/live-map" && method === "GET") {
         return await cachedApiJson(request, env, ctx, 60, () =>
-          handleLiveMap(env.DB, url.searchParams.get("day"), url.searchParams.get("from_date"), url.searchParams.get("to_date"))
+          handleLiveMap(db, url.searchParams.get("day"), url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }
       if (path === "/api/live-map/areas" && method === "GET") {
@@ -238,24 +310,24 @@ export default {
       }
       if (path === "/api/report-daily" && method === "GET") {
         return await cachedApiJson(request, env, ctx, 60, () =>
-          handleReportDaily(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
+          handleReportDaily(db, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }
       if (path === "/api/report-daily/export" && method === "GET") {
-        return await handleReportDailyExport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"));
+        return await handleReportDailyExport(db, url.searchParams.get("from_date"), url.searchParams.get("to_date"));
       }
       if (path === "/api/report-daily/products" && method === "GET") {
         return await cachedApiJson(request, env, ctx, 60, () =>
-          handleReportDailyProducts(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
+          handleReportDailyProducts(db, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }
       if (path === "/api/report-daily/products/export" && method === "GET") {
-        return await handleReportDailyProductsExport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"));
+        return await handleReportDailyProductsExport(db, url.searchParams.get("from_date"), url.searchParams.get("to_date"));
       }
       if (path === "/api/analytics" && method === "GET") {
         return await cachedApiJson(request, env, ctx, 90, () =>
           handleAnalytics(
-            env.DB,
+            db,
             url.searchParams.get("days") || 7,
             url.searchParams.get("from_date"),
             url.searchParams.get("to_date")
@@ -265,7 +337,7 @@ export default {
       if (path === "/api/activity" && method === "GET") {
         return await cachedApiJson(request, env, ctx, 60, () =>
           handleActivity(
-            env.DB,
+            db,
             url.searchParams.get("days") || 7,
             url.searchParams.get("kind") || "all",
             url.searchParams.get("page") || 1,
@@ -277,12 +349,12 @@ export default {
       }
       if (path === "/api/missing-report" && method === "GET") {
         return await cachedApiJson(request, env, ctx, 60, () =>
-          handleMissingReport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
+          handleMissingReport(db, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }
 
       if (path.startsWith("/api/")) {
-        const crudResp = await handleCrudMutation(request, url, env.DB, env);
+        const crudResp = await handleCrudMutation(request, url, db, env);
         if (crudResp) return crudResp;
         return jsonResponse({ detail: `Endpoint not found: ${method} ${path}` }, 404);
       }
