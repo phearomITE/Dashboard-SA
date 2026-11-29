@@ -680,16 +680,16 @@ class HermesOpsAgent:
             db.close()
         return issues
 
-    async def run_watchdog(self, bot=None) -> dict:
+    async def run_watchdog(self, bot=None, *, force: bool = False) -> dict:
         """Proactive periodic health check + auto-remediation."""
         active_bot = bot or self._bot
         now = local_now()
         self.last_watchdog_at = now
-        # Let Neon PostgreSQL auto-suspend overnight (19:00–06:00 local) to preserve Free Tier compute quota.
-        if now.hour < 6 or now.hour >= 19:
-            return {"status": "overnight_sleep", "issues": 0}
+        # Let Neon/external PostgreSQL auto-suspend overnight (19:00–06:00 local) to preserve quota.
+        if not force and getattr(self._engine.dialect, "name", "") == "postgresql" and (now.hour < 6 or now.hour >= 19):
+            return {"status": "overnight_sleep", "issues_found": 0, "issues": 0}
         if time.monotonic() < self._db_quota_blocked_until:
-            return {"status": "quota_cooldown", "issues": 0}
+            return {"status": "quota_cooldown", "issues_found": 0, "issues": 0}
         enabled, _, _, _ = await asyncio.to_thread(self._load_prefs_sync)
         if not enabled:
             return {"status": "disabled", "issues": 0}
