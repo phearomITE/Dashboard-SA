@@ -78,7 +78,7 @@ const EDGE_CACHEABLE_API = new Set([
 
 const MEM_API_CACHE = new Map();
 
-async function cachedApiJson(request, ctx, ttlSeconds, computeFn) {
+async function cachedApiJson(request, env, ctx, ttlSeconds, computeFn) {
   const nowMs = Date.now();
   const memKey = request.url;
   const memHit = MEM_API_CACHE.get(memKey);
@@ -96,19 +96,35 @@ async function cachedApiJson(request, ctx, ttlSeconds, computeFn) {
     });
   }
 
-  const cache = caches.default;
-  const cacheKey = new Request(request.url, { method: "GET" });
-  const hit = await cache.match(cacheKey);
-  if (hit) {
-    const h = new Headers(hit.headers);
-    h.set("X-Edge-Cache", "HIT");
-    return new Response(hit.body, { status: hit.status, headers: h });
+  // L2: Shared Cloudflare KV cache across all isolates (prevents D1 reads on cold isolates)
+  const kvKey = `_api:${memKey}`;
+  if (env.ASSETS_KV) {
+    const kvBody = await env.ASSETS_KV.get(kvKey, "text").catch(() => null);
+    if (kvBody) {
+      if (MEM_API_CACHE.size > 64) MEM_API_CACHE.clear();
+      MEM_API_CACHE.set(memKey, { exp: nowMs + ttlSeconds * 1000, body: kvBody });
+      return new Response(kvBody, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": `public, max-age=${ttlSeconds}`,
+          "X-Content-Type-Options": "nosniff",
+          "X-Frame-Options": "DENY",
+          "X-Powered-By": "Cloudflare-Workers-D1",
+          "X-Edge-Cache": "KV-HIT",
+        },
+      });
+    }
   }
+
   const data = await computeFn();
   const body = JSON.stringify(data);
   if (MEM_API_CACHE.size > 64) MEM_API_CACHE.clear();
   MEM_API_CACHE.set(memKey, { exp: nowMs + ttlSeconds * 1000, body });
-  const resp = new Response(body, {
+  if (env.ASSETS_KV) {
+    ctx.waitUntil(env.ASSETS_KV.put(kvKey, body, { expirationTtl: Math.max(60, ttlSeconds * 2) }).catch(() => {}));
+  }
+  return new Response(body, {
     status: 200,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
@@ -119,8 +135,6 @@ async function cachedApiJson(request, ctx, ttlSeconds, computeFn) {
       "X-Edge-Cache": "MISS",
     },
   });
-  ctx.waitUntil(cache.put(cacheKey, resp.clone()));
-  return resp;
 }
 
 export default {
@@ -204,14 +218,14 @@ export default {
         return jsonResponse({ preview: false, auth_required: false });
       }
       if (path === "/api/workspace" && method === "GET") {
-        return await cachedApiJson(request, ctx, 60, () => handleWorkspace(env.DB));
+        return await cachedApiJson(request, env, ctx, 60, () => handleWorkspace(env.DB));
       }
       if (path.startsWith("/api/profile-photo/") && method === "GET") {
         const tid = path.slice("/api/profile-photo/".length);
         return await handleProfilePhoto(tid, env, ctx, request.url);
       }
       if (path === "/api/live-map" && method === "GET") {
-        return await cachedApiJson(request, ctx, 45, () =>
+        return await cachedApiJson(request, env, ctx, 60, () =>
           handleLiveMap(env.DB, url.searchParams.get("day"), url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }
@@ -223,7 +237,7 @@ export default {
         return jsonResponse(await handleRoadRoute(body));
       }
       if (path === "/api/report-daily" && method === "GET") {
-        return await cachedApiJson(request, ctx, 60, () =>
+        return await cachedApiJson(request, env, ctx, 60, () =>
           handleReportDaily(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }
@@ -231,7 +245,7 @@ export default {
         return await handleReportDailyExport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"));
       }
       if (path === "/api/report-daily/products" && method === "GET") {
-        return await cachedApiJson(request, ctx, 60, () =>
+        return await cachedApiJson(request, env, ctx, 60, () =>
           handleReportDailyProducts(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }
@@ -239,7 +253,7 @@ export default {
         return await handleReportDailyProductsExport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"));
       }
       if (path === "/api/analytics" && method === "GET") {
-        return await cachedApiJson(request, ctx, 60, () =>
+        return await cachedApiJson(request, env, ctx, 90, () =>
           handleAnalytics(
             env.DB,
             url.searchParams.get("days") || 7,
@@ -249,8 +263,8 @@ export default {
         );
       }
       if (path === "/api/activity" && method === "GET") {
-        return jsonResponse(
-          await handleActivity(
+        return await cachedApiJson(request, env, ctx, 60, () =>
+          handleActivity(
             env.DB,
             url.searchParams.get("days") || 7,
             url.searchParams.get("kind") || "all",
@@ -262,7 +276,7 @@ export default {
         );
       }
       if (path === "/api/missing-report" && method === "GET") {
-        return await cachedApiJson(request, ctx, 60, () =>
+        return await cachedApiJson(request, env, ctx, 60, () =>
           handleMissingReport(env.DB, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }

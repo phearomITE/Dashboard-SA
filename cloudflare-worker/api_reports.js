@@ -833,7 +833,7 @@ export async function handleAnalytics(db, days = 7, fromDate = null, toDate = nu
   const [pinsRes, repsRes, alertsRes, rosterRes, alUsersRes, visitorsRes] = await db.batch([
     db.prepare(
       `SELECT substr(COALESCE(event_at, pinned_at), 1, 10) AS d, group_name, region, dealer, telegram_user_id, COUNT(*) AS n
-       FROM pin_history WHERE group_id < 0 AND COALESCE(event_at, pinned_at) >= ? AND COALESCE(event_at, pinned_at) < ?
+       FROM pin_history WHERE group_id < 0 AND pinned_at >= ? AND pinned_at < ?
        GROUP BY d, group_name, region, dealer, telegram_user_id`
     ).bind(startIso, endIso),
     db.prepare(
@@ -855,7 +855,7 @@ export async function handleAnalytics(db, days = 7, fromDate = null, toDate = nu
     ).bind(startIso),
     db.prepare(
       `SELECT COUNT(DISTINCT telegram_user_id) AS v
-       FROM pin_history WHERE group_id < 0 AND COALESCE(event_at, pinned_at) >= ? AND COALESCE(event_at, pinned_at) < ?`
+       FROM pin_history WHERE group_id < 0 AND pinned_at >= ? AND pinned_at < ?`
     ).bind(startIso, endIso),
   ]);
 
@@ -988,7 +988,7 @@ export async function handleActivity(db, days = 7, kind = "all", page = 1, size 
     binds.push(startIso, endIso);
   }
   if (kind === "all" || kind === "pins") {
-    parts.push(`SELECT id, 'pins' AS kind, COALESCE(event_at, pinned_at) AS at, telegram_user_id AS telegram_id, name, group_name, group_id, NULL AS reason FROM pin_history WHERE COALESCE(event_at, pinned_at) >= ? AND COALESCE(event_at, pinned_at) < ?`);
+    parts.push(`SELECT id, 'pins' AS kind, COALESCE(event_at, pinned_at) AS at, telegram_user_id AS telegram_id, name, group_name, group_id, NULL AS reason FROM pin_history WHERE pinned_at >= ? AND pinned_at < ?`);
     binds.push(startIso, endIso);
   }
   if (kind === "all" || kind === "alerts") {
