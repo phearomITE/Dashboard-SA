@@ -76,7 +76,26 @@ const EDGE_CACHEABLE_API = new Set([
   "/api/missing-report",
 ]);
 
+const MEM_API_CACHE = new Map();
+
 async function cachedApiJson(request, ctx, ttlSeconds, computeFn) {
+  const nowMs = Date.now();
+  const memKey = request.url;
+  const memHit = MEM_API_CACHE.get(memKey);
+  if (memHit && memHit.exp > nowMs) {
+    return new Response(memHit.body, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": `public, max-age=${ttlSeconds}`,
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "X-Powered-By": "Cloudflare-Workers-D1",
+        "X-Edge-Cache": "MEM-HIT",
+      },
+    });
+  }
+
   const cache = caches.default;
   const cacheKey = new Request(request.url, { method: "GET" });
   const hit = await cache.match(cacheKey);
@@ -87,6 +106,8 @@ async function cachedApiJson(request, ctx, ttlSeconds, computeFn) {
   }
   const data = await computeFn();
   const body = JSON.stringify(data);
+  if (MEM_API_CACHE.size > 64) MEM_API_CACHE.clear();
+  MEM_API_CACHE.set(memKey, { exp: nowMs + ttlSeconds * 1000, body });
   const resp = new Response(body, {
     status: 200,
     headers: {

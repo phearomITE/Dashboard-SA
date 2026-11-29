@@ -34,27 +34,27 @@ function getWindowBounds(d) {
 }
 
 async function resolveGeoFromD1(db, lat, lon) {
+  // Uses idx_pin_lat_lon (lat, lon) bounding box; avoids full-table fallback scans that burn D1 Rows Read
   const row = await db
     .prepare(
       `SELECT province, district, commune FROM pin_history
-       WHERE province IS NOT NULL AND province != ''
-         AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
-       ORDER BY ((lat - ?) * (lat - ?) + (lon - ?) * (lon - ?)) ASC
+       WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
+         AND province IS NOT NULL AND province != ''
        LIMIT 1`
     )
-    .bind(lat - 0.08, lat + 0.08, lon - 0.08, lon + 0.08, lat, lat, lon, lon)
+    .bind(lat - 0.05, lat + 0.05, lon - 0.05, lon + 0.05)
     .first();
   if (row) return [row.province || "", row.district || "", row.commune || ""];
-  const fallback = await db
+  const wider = await db
     .prepare(
       `SELECT province, district, commune FROM pin_history
-       WHERE province IS NOT NULL AND province != ''
-       ORDER BY ((lat - ?) * (lat - ?) + (lon - ?) * (lon - ?)) ASC
+       WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
+         AND province IS NOT NULL AND province != ''
        LIMIT 1`
     )
-    .bind(lat, lat, lon, lon)
+    .bind(lat - 0.2, lat + 0.2, lon - 0.2, lon + 0.2)
     .first();
-  return fallback ? [fallback.province || "", fallback.district || "", fallback.commune || ""] : ["", "", ""];
+  return wider ? [wider.province || "", wider.district || "", wider.commune || ""] : ["", "", ""];
 }
 
 async function ensureGroupAndUser(db, chat, sender, nowIso) {
