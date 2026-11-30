@@ -33,7 +33,12 @@ function getWindowBounds(d) {
   return [formatLocalISO(start), formatLocalISO(end)];
 }
 
-async function resolveGeoFromD1(db, lat, lon) {
+async function resolveGeoFromD1(db, env, lat, lon) {
+  const geoKey = `_geo:${lat.toFixed(2)}:${lon.toFixed(2)}`;
+  if (env?.ASSETS_KV) {
+    const cached = await env.ASSETS_KV.get(geoKey, "json").catch(() => null);
+    if (Array.isArray(cached) && cached.length === 3) return cached;
+  }
   // Uses idx_pin_lat_lon (lat, lon) bounding box; avoids full-table fallback scans that burn D1 Rows Read
   const row = await db
     .prepare(
@@ -44,7 +49,11 @@ async function resolveGeoFromD1(db, lat, lon) {
     )
     .bind(lat - 0.05, lat + 0.05, lon - 0.05, lon + 0.05)
     .first();
-  if (row) return [row.province || "", row.district || "", row.commune || ""];
+  if (row) {
+    const out = [row.province || "", row.district || "", row.commune || ""];
+    if (env?.ASSETS_KV) await env.ASSETS_KV.put(geoKey, JSON.stringify(out), { expirationTtl: 604800 }).catch(() => {});
+    return out;
+  }
   const wider = await db
     .prepare(
       `SELECT province, district, commune FROM pin_history
@@ -54,7 +63,9 @@ async function resolveGeoFromD1(db, lat, lon) {
     )
     .bind(lat - 0.2, lat + 0.2, lon - 0.2, lon + 0.2)
     .first();
-  return wider ? [wider.province || "", wider.district || "", wider.commune || ""] : ["", "", ""];
+  const out = wider ? [wider.province || "", wider.district || "", wider.commune || ""] : ["", "", ""];
+  if (wider && env?.ASSETS_KV) await env.ASSETS_KV.put(geoKey, JSON.stringify(out), { expirationTtl: 604800 }).catch(() => {});
+  return out;
 }
 
 async function ensureGroupAndUser(db, env, chat, sender, nowIso) {
@@ -552,14 +563,22 @@ export async function handleTelegramWebhook(request, db, env) {
       if (updKvKey && env?.ASSETS_KV) {
         await env.ASSETS_KV.put(updKvKey, "1", { expirationTtl: 86400 }).catch(() => {});
       }
-      const [prov, dist, comm] = await resolveGeoFromD1(db, lat, lon);
+      const [prov, dist, comm] = await resolveGeoFromD1(db, env, lat, lon);
       const linkedCaption = sameReply ? String(replied?.caption || replied?.text || "") : "";
       const details = looksLikeSaleForm(linkedCaption) ? reportDetails(linkedCaption) : {};
-      const todayStart = `${localTodayStr(localDt)}T00:00:00`;
-      const prevPin = await db
-        .prepare(`SELECT lat, lon FROM pin_history WHERE telegram_user_id = ? AND group_id = ? AND COALESCE(event_at, pinned_at) >= ? ORDER BY COALESCE(event_at, pinned_at) DESC LIMIT 1`)
-        .bind(tid, gid, todayStart)
-        .first();
+      const todayKey = localTodayStr(localDt);
+      const todayStart = `${todayKey}T00:00:00`;
+      const prevKvKey = `_prev_pin:${gid}:${tid}:${todayKey}`;
+      let prevPin = env?.ASSETS_KV ? await env.ASSETS_KV.get(prevKvKey, "json").catch(() => null) : null;
+      if (!prevPin) {
+        prevPin = await db
+          .prepare(`SELECT lat, lon FROM pin_history WHERE pinned_at >= ? AND telegram_user_id = ? AND group_id = ? ORDER BY pinned_at DESC LIMIT 1`)
+          .bind(todayStart, tid, gid)
+          .first();
+      }
+      if (env?.ASSETS_KV) {
+        await env.ASSETS_KV.put(prevKvKey, JSON.stringify({ lat, lon }), { expirationTtl: 86400 }).catch(() => {});
+      }
       let legKm = 0.01;
       if (prevPin) {
         legKm = Math.max(0.01, Math.round(haversineKm(Number(prevPin.lat), Number(prevPin.lon), lat, lon) * 100) / 100);
