@@ -103,34 +103,6 @@ async function ensureGroupAndUser(db, chat, sender, nowIso) {
   return { saUserId: ins.meta?.last_row_id || null, region: reg, dealer: dlr };
 }
 
-async function handleCommand(db, env, msg, cmd, argsText) {
-  const chatId = msg.chat.id;
-  const senderId = Number(msg.from?.id || 0);
-  const now = localNowDate();
-  const nowIso = formatLocalISO(now);
-  const reply = (text) =>
-    tgCall(env, "sendMessage", {
-      chat_id: chatId,
-      message_thread_id: msg.message_thread_id,
-      reply_to_message_id: msg.message_id,
-      parse_mode: "HTML",
-      disable_web_page_preview: true,
-      text,
-    });
-
-  if (cmd === "myid") {
-    return reply(`🆔 Your Telegram User ID: <code>${senderId}</code>`);
-  }
-  if (cmd === "chatid") {
-    return reply(`💬 Chat ID: <code>${chatId}</code>${msg.message_thread_id ? `\n🧵 Topic ID: <code>${msg.message_thread_id}</code>` : ""}`);
-  }
-  if (cmd === "start" || cmd === "dashboard") {
-    return reply(
-      `✅ <b>Dashboard-SA (100% Cloudflare Workers + D1)</b>\n` +
-        `🌐 Live Dashboard: https://dashboard-sa.dashboard-sa-kh.workers.dev\n` +
-        `📊 Report Daily: https://dashboard-sa.dashboard-sa-kh.workers.dev/#report-daily`
-    );
-  }
 function fmtCount(n, unit = "") {
   const v = Number(n || 0);
   if (v >= 1e6) return `${(v / 1e6).toFixed(2)}M${unit}`;
@@ -246,6 +218,35 @@ async function runHermesD1Guard(db, env, usage) {
   }
   return actions;
 }
+
+async function handleCommand(db, env, msg, cmd, argsText) {
+  const chatId = msg.chat.id;
+  const senderId = Number(msg.from?.id || 0);
+  const now = localNowDate();
+  const nowIso = formatLocalISO(now);
+  const reply = (text) =>
+    tgCall(env, "sendMessage", {
+      chat_id: chatId,
+      message_thread_id: msg.message_thread_id,
+      reply_to_message_id: msg.message_id,
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+      text,
+    });
+
+  if (cmd === "myid") {
+    return reply(`🆔 Your Telegram User ID: <code>${senderId}</code>`);
+  }
+  if (cmd === "chatid") {
+    return reply(`💬 Chat ID: <code>${chatId}</code>${msg.message_thread_id ? `\n🧵 Topic ID: <code>${msg.message_thread_id}</code>` : ""}`);
+  }
+  if (cmd === "start" || cmd === "dashboard") {
+    return reply(
+      `✅ <b>Dashboard-SA (100% Cloudflare Workers + D1)</b>\n` +
+        `🌐 Live Dashboard: https://dashboard-sa.dashboard-sa-kh.workers.dev\n` +
+        `📊 Report Daily: https://dashboard-sa.dashboard-sa-kh.workers.dev/#report-daily`
+    );
+  }
 
   if (cmd === "db_size" || cmd === "hermes_status") {
     const topTableNames = [
