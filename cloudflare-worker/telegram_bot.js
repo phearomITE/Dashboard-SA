@@ -669,7 +669,7 @@ export async function handleCronScheduled(db, env) {
 
   // 1b. Hermes D1 Quota Monitor every 30 minutes (auto-protects at >= 80%)
   if (minute % 30 === 0) {
-    const sample = await db.prepare(`SELECT COUNT(*) AS c FROM sale_photo_reports`).first().catch(() => null);
+    const sample = await db.prepare(`SELECT id FROM sale_photo_reports LIMIT 1`).first().catch(() => null);
     const usage = await getD1UsageStats(db, env, Number(sample?.meta?.size_after || 0), 43000);
     await runHermesD1Guard(db, env, usage);
   }
