@@ -492,16 +492,25 @@ export async function handleTelegramWebhook(request, db, env) {
     const rLoc = sameReply ? replied?.location : null;
     const rLat = rLoc ? Number(rLoc.latitude) : null;
     const rLon = rLoc ? Number(rLoc.longitude) : null;
-    const existing = await db
-      .prepare(`SELECT id FROM sale_photo_reports WHERE group_id = ? AND telegram_user_id = ? AND telegram_message_id = ? LIMIT 1`)
-      .bind(gid, tid, Number(msg.message_id))
-      .first();
+    const msgIdNum = Number(msg.message_id);
+    const msgKvKey = `_tg_msg:${gid}:${tid}:${msgIdNum}`;
+    const isEdit = Boolean(update.edited_message);
+    let existing = null;
+    if (isEdit) {
+      existing = await db
+        .prepare(`SELECT id FROM sale_photo_reports WHERE group_id = ? AND telegram_user_id = ? AND telegram_message_id = ? LIMIT 1`)
+        .bind(gid, tid, msgIdNum)
+        .first();
+    } else if (env?.ASSETS_KV) {
+      const seenMsg = await env.ASSETS_KV.get(msgKvKey).catch(() => null);
+      if (seenMsg) existing = { id: Number(seenMsg) || true };
+    }
     if (existing) {
-      if (text) {
+      if (text && typeof existing.id === "number") {
         await db.prepare(`UPDATE sale_photo_reports SET caption = ? WHERE id = ?`).bind(text, existing.id).run();
       }
     } else {
-      await db
+      const insRep = await db
         .prepare(
           `INSERT INTO sale_photo_reports
            (sa_user_id, telegram_user_id, group_id, group_name, name, username, caption, media_group_id, reply_lat, reply_lon, reply_map_link, telegram_message_id, replied_message_id, submitted_at, window_start, window_end)
@@ -519,13 +528,16 @@ export async function handleTelegramWebhook(request, db, env) {
           rLat,
           rLon,
           rLat !== null && rLon !== null ? `https://maps.google.com/?q=${rLat},${rLon}` : null,
-          Number(msg.message_id),
+          msgIdNum,
           rLoc && replied ? Number(replied.message_id) : null,
           nowIso,
           winStart,
           winEnd
         )
         .run();
+      if (env?.ASSETS_KV) {
+        await env.ASSETS_KV.put(msgKvKey, String(insRep?.meta?.last_row_id || 1), { expirationTtl: 86400 }).catch(() => {});
+      }
     }
   }
 
@@ -534,10 +546,12 @@ export async function handleTelegramWebhook(request, db, env) {
     const lat = Number(msg.location.latitude);
     const lon = Number(msg.location.longitude);
     const updateId = update.update_id ? Number(update.update_id) : null;
-    const dup = updateId
-      ? await db.prepare(`SELECT id FROM pin_history WHERE telegram_update_id = ? LIMIT 1`).bind(updateId).first()
-      : null;
+    const updKvKey = updateId ? `_tg_upd:${updateId}` : null;
+    const dup = updKvKey && env?.ASSETS_KV ? await env.ASSETS_KV.get(updKvKey).catch(() => null) : null;
     if (!dup) {
+      if (updKvKey && env?.ASSETS_KV) {
+        await env.ASSETS_KV.put(updKvKey, "1", { expirationTtl: 86400 }).catch(() => {});
+      }
       const [prov, dist, comm] = await resolveGeoFromD1(db, lat, lon);
       const linkedCaption = sameReply ? String(replied?.caption || replied?.text || "") : "";
       const details = looksLikeSaleForm(linkedCaption) ? reportDetails(linkedCaption) : {};
