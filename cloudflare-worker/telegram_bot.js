@@ -635,10 +635,8 @@ async function ensureD1Indexes(db, env) {
   if (done) return;
   try {
     await db.batch([
-      db.prepare(`CREATE INDEX IF NOT EXISTS idx_pin_update_id ON pin_history(telegram_update_id)`),
       db.prepare(`CREATE INDEX IF NOT EXISTS idx_pin_pinned_at ON pin_history(pinned_at)`),
       db.prepare(`CREATE INDEX IF NOT EXISTS idx_reports_submitted_at ON sale_photo_reports(submitted_at)`),
-      db.prepare(`CREATE INDEX IF NOT EXISTS idx_reports_msg_dedupe ON sale_photo_reports(group_id, telegram_user_id, telegram_message_id)`),
       db.prepare(`CREATE INDEX IF NOT EXISTS idx_incident_detected_at ON incident_memory(detected_at DESC, id DESC)`),
       db.prepare(`DELETE FROM incident_memory WHERE id NOT IN (SELECT id FROM incident_memory ORDER BY detected_at DESC, id DESC LIMIT 200)`),
     ]);
