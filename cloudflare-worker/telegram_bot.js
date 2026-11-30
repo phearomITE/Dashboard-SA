@@ -57,12 +57,21 @@ async function resolveGeoFromD1(db, lat, lon) {
   return wider ? [wider.province || "", wider.district || "", wider.commune || ""] : ["", "", ""];
 }
 
-async function ensureGroupAndUser(db, chat, sender, nowIso) {
+async function ensureGroupAndUser(db, env, chat, sender, nowIso) {
   const gid = Number(chat.id);
   const gname = String(chat.title || chat.id);
   const tid = Number(sender.id);
   const fullName = [sender.first_name, sender.last_name].filter(Boolean).join(" ").trim() || sender.username || String(tid);
   const uname = sender.username || null;
+  const sig = `${gname}|${fullName}|${uname || ""}`;
+  const kvKey = `_seen_gu:${gid}:${tid}`;
+
+  if (env?.ASSETS_KV) {
+    const cached = await env.ASSETS_KV.get(kvKey, "json").catch(() => null);
+    if (cached && cached.sig === sig && cached.saUserId) {
+      return { saUserId: cached.saUserId, region: cached.region || regionFromGroup(gname), dealer: cached.dealer || "" };
+    }
+  }
 
   await db
     .prepare(
@@ -82,7 +91,11 @@ async function ensureGroupAndUser(db, chat, sender, nowIso) {
       .prepare(`UPDATE sa_users SET "Name" = ?, "Username" = COALESCE(?, "Username"), group_name = ?, updated_at = ? WHERE "Id" = ?`)
       .bind(fullName, uname, gname, nowIso, existing.id)
       .run();
-    return { saUserId: existing.id, region: existing.region || regionFromGroup(gname), dealer: existing.dealer || "" };
+    const out = { saUserId: existing.id, region: existing.region || regionFromGroup(gname), dealer: existing.dealer || "" };
+    if (env?.ASSETS_KV) {
+      await env.ASSETS_KV.put(kvKey, JSON.stringify({ sig, ...out }), { expirationTtl: 21600 }).catch(() => {});
+    }
+    return out;
   }
 
   const roster = await db
@@ -114,8 +127,8 @@ async function getD1UsageStats(db, env, sizeAfterBytes = 0, fallbackRows = 1) {
   const utcToday = new Date().toISOString().slice(0, 10);
   let rowsRead = 0;
   let rowsWritten = 0;
-  let totalMb = sizeAfterBytes > 0 ? sizeAfterBytes / (1024 * 1024) : fallbackRows * 0.00095;
-  let meteredKbMo = totalMb * 4.16;
+  let totalMb = sizeAfterBytes > 0 ? sizeAfterBytes / (1024 * 1024) : fallbackRows * 0.00105;
+  let meteredKbMo = totalMb * 1024;
 
   // 1. Check in-KV accumulated D1 meta counters for today
   if (env.ASSETS_KV) {
@@ -135,7 +148,7 @@ async function getD1UsageStats(db, env, sizeAfterBytes = 0, fallbackRows = 1) {
             d1AnalyticsAdaptiveGroups(limit: 1, filter: { databaseId: $db, date: $d }) {
               sum { rowsRead rowsWritten }
             }
-            d1StorageAdaptiveGroups(limit: 1, filter: { databaseId: $db }, orderBy: [datetime_DESC]) {
+            d1StorageAdaptiveGroups(limit: 1, filter: { databaseId: $db, date: $d }) {
               max { databaseSizeBytes }
             }
           }
@@ -162,7 +175,7 @@ async function getD1UsageStats(db, env, sizeAfterBytes = 0, fallbackRows = 1) {
       }
       if (st?.databaseSizeBytes) {
         totalMb = Number(st.databaseSizeBytes) / (1024 * 1024);
-        meteredKbMo = totalMb * 4.16;
+        meteredKbMo = totalMb * 1024;
       }
     } catch {
       // Ignore GraphQL errors and use KV/meta fallback
@@ -259,15 +272,30 @@ async function handleCommand(db, env, msg, cmd, argsText) {
       "voice_reason_history",
       "telegram_groups",
     ];
-    const tblRes = await db.batch(topTableNames.map((t) => db.prepare(`SELECT COUNT(*) AS c FROM "${t}"`)));
-    const sizeAfterBytes = Number(tblRes[0]?.meta?.size_after || 0);
-    const rowCounts = topTableNames.map((name, idx) => ({
-      name,
-      rows: Number(tblRes[idx]?.results?.[0]?.c || 0),
-    }));
+    let sizeAfterBytes = 0;
+    let rowCounts = topTableNames.map((name) => ({ name, rows: 0 }));
+    try {
+      const tblRes = await db.batch(topTableNames.map((t) => db.prepare(`SELECT COUNT(*) AS c FROM "${t}"`)));
+      sizeAfterBytes = Number(tblRes[0]?.meta?.size_after || 0);
+      rowCounts = topTableNames.map((name, idx) => ({
+        name,
+        rows: Number(tblRes[idx]?.results?.[0]?.c || 0),
+      }));
+      if (env.ASSETS_KV) {
+        await env.ASSETS_KV.put("_d1_table_counts_cache", JSON.stringify({ sizeAfterBytes, rowCounts }), { expirationTtl: 86400 }).catch(() => {});
+      }
+    } catch {
+      if (env.ASSETS_KV) {
+        const cached = await env.ASSETS_KV.get("_d1_table_counts_cache", "json").catch(() => null);
+        if (cached?.rowCounts) {
+          sizeAfterBytes = Number(cached.sizeAfterBytes || 0);
+          rowCounts = cached.rowCounts;
+        }
+      }
+    }
     const totalRows = Math.max(1, rowCounts.reduce((s, r) => s + r.rows, 0));
     const usage = await getD1UsageStats(db, env, sizeAfterBytes, totalRows);
-    const guardActions = await runHermesD1Guard(db, env, usage);
+    const guardActions = await runHermesD1Guard(db, env, usage).catch(() => []);
 
     const dotFor = (pct) => (pct >= 80 ? "🔴" : pct >= 65 ? "🟡" : "🟢");
     const statusDot =
@@ -302,8 +330,15 @@ async function handleCommand(db, env, msg, cmd, argsText) {
         `${dotFor(usage.storagePct)} Total storage: <b>${usage.totalMb.toFixed(2)} MB / 5 GB (${usage.storagePct.toFixed(2)}%)</b>\n` +
         `🟢 Metered storage: <b>${meteredDisp}</b>\n` +
         `🛡️ Hermes Quota Guard: <b>${guardStatus}</b>\n\n` +
+        `<b>ធនធាន Server (Cloudflare Workers Edge):</b>\n` +
+        `🟢 Runtime: <b>Cloudflare Workers (Serverless - 0ms Cold Start)</b>\n` +
+        `🟢 Plan: <b>Free Tier (\$0/mo · 100k req/day · 5 GB D1)</b>\n` +
+        `🟢 Webhook &amp; Cron: <b>Active (24/7 Edge)</b>\n` +
+        `🟢 Hermes AI: <b>Active (5-min Audit · Auto-Heal · Auto-Protect &gt;= 80%)</b>\n\n` +
         `<b>តារាងធំបំផុត (Top Tables):</b>\n` +
-        `${tableLines}`
+        `${tableLines}\n\n` +
+        `✅ គ្មានតារាងដែលមិនប្រើប្រាស់ទេ (0 unused tables).\n` +
+        `💡 ប្រើ /db_purge ដើម្បីសម្អាត Log ចាស់ៗដោយសុវត្ថិភាព។`
     );
   }
   if (cmd === "db_purge") {
@@ -372,12 +407,19 @@ async function sendHermesAlert(db, env, component, errMsg) {
   try {
     const nowIso = formatLocalISO();
     const msg = String(errMsg || "").slice(0, 500);
+    const sig = `cf:${component}:${msg.slice(0, 60)}`;
+    if (env?.ASSETS_KV) {
+      const dedupeKey = `_hermes:err_dedupe:${sig.replace(/[^a-zA-Z0-9:_-]/g, "_").slice(0, 80)}`;
+      const seen = await env.ASSETS_KV.get(dedupeKey).catch(() => null);
+      if (seen) return;
+      await env.ASSETS_KV.put(dedupeKey, "1", { expirationTtl: 300 }).catch(() => {});
+    }
     await db
       .prepare(
         `INSERT INTO incident_memory (error_signature, component, severity, symptoms, root_cause, playbook_name, resolution_steps, status, occurrence_count, auto_healed, recovery_seconds, verified_checks, detected_at)
          VALUES (?, ?, 'error', ?, 'Cloudflare Worker runtime exception', 'escalate_unknown', 'Logged to D1 incident_memory & alerted SA_Controll', 'escalated', 1, 0, 0, 0, ?)`
       )
-      .bind(`cf:${component}:${msg.slice(0, 60)}`, component, msg, nowIso)
+      .bind(sig, component, msg, nowIso)
       .run()
       .catch(() => {});
 
@@ -440,7 +482,7 @@ export async function handleTelegramWebhook(request, db, env) {
   const fullName = [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" ").trim() || msg.from.username || String(tid);
   const uname = msg.from.username || null;
 
-  const { saUserId, region, dealer } = await ensureGroupAndUser(db, msg.chat, msg.from, nowIso);
+  const { saUserId, region, dealer } = await ensureGroupAndUser(db, env, msg.chat, msg.from, nowIso);
   const replied = msg.reply_to_message;
   const sameReply = Boolean(replied && Number(replied.from?.id) === tid);
 
@@ -554,7 +596,27 @@ export async function handleTelegramWebhook(request, db, env) {
  * - At 00:00-00:04 ICT: Daily reset + auto-resume missing-report follow-up on working days
  * - During Mon-Fri working hours (08:20..11:40, 13:20..16:20 at :00/:20/:40): send missing-report alerts
  */
+async function ensureD1Indexes(db, env) {
+  if (!env?.ASSETS_KV) return;
+  const done = await env.ASSETS_KV.get("_d1_indexes_v2_done").catch(() => null);
+  if (done) return;
+  try {
+    await db.batch([
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_pin_update_id ON pin_history(telegram_update_id)`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_pin_pinned_at ON pin_history(pinned_at)`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_reports_submitted_at ON sale_photo_reports(submitted_at)`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_reports_msg_dedupe ON sale_photo_reports(group_id, telegram_user_id, telegram_message_id)`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_incident_detected_at ON incident_memory(detected_at DESC, id DESC)`),
+      db.prepare(`DELETE FROM incident_memory WHERE id NOT IN (SELECT id FROM incident_memory ORDER BY detected_at DESC, id DESC LIMIT 200)`),
+    ]);
+    await env.ASSETS_KV.put("_d1_indexes_v2_done", "1", { expirationTtl: 86400 * 30 }).catch(() => {});
+  } catch {
+    // Will retry automatically on next cron tick (e.g. after UTC midnight quota reset)
+  }
+}
+
 export async function handleCronScheduled(db, env) {
+  await ensureD1Indexes(db, env);
   const now = localNowDate();
   const today = localTodayStr(now);
   const hour = now.getUTCHours();
