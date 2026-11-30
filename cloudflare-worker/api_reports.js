@@ -981,26 +981,48 @@ export async function handleActivity(db, days = 7, kind = "all", page = 1, size 
     fromDate || addDaysStr(localTodayStr(), -(Math.max(1, Number(days || 7)) - 1)),
     toDate || localTodayStr()
   );
+  const pageNum = Math.max(1, Number(page) || 1);
+  const sizeNum = Math.min(100, Math.max(1, Number(size) || 10));
+  const offset = (pageNum - 1) * sizeNum;
+  const branchLimit = offset + sizeNum;
+
+  const countStmts = [];
   const parts = [];
   const binds = [];
   if (kind === "all" || kind === "reports") {
-    parts.push(`SELECT id, 'reports' AS kind, submitted_at AS at, telegram_user_id AS telegram_id, name, group_name, group_id, caption AS reason FROM sale_photo_reports WHERE submitted_at >= ? AND submitted_at < ?`);
-    binds.push(startIso, endIso);
+    countStmts.push(
+      db.prepare(`SELECT COUNT(*) AS c FROM sale_photo_reports WHERE submitted_at >= ? AND submitted_at < ?`).bind(startIso, endIso)
+    );
+    parts.push(
+      `SELECT * FROM (SELECT id, 'reports' AS kind, submitted_at AS at, telegram_user_id AS telegram_id, name, group_name, group_id, caption AS reason FROM sale_photo_reports WHERE submitted_at >= ? AND submitted_at < ? ORDER BY submitted_at DESC, id DESC LIMIT ?)`
+    );
+    binds.push(startIso, endIso, branchLimit);
   }
   if (kind === "all" || kind === "pins") {
-    parts.push(`SELECT id, 'pins' AS kind, COALESCE(event_at, pinned_at) AS at, telegram_user_id AS telegram_id, name, group_name, group_id, NULL AS reason FROM pin_history WHERE pinned_at >= ? AND pinned_at < ?`);
-    binds.push(startIso, endIso);
+    countStmts.push(
+      db.prepare(`SELECT COUNT(*) AS c FROM pin_history WHERE pinned_at >= ? AND pinned_at < ?`).bind(startIso, endIso)
+    );
+    parts.push(
+      `SELECT * FROM (SELECT id, 'pins' AS kind, COALESCE(event_at, pinned_at) AS at, telegram_user_id AS telegram_id, name, group_name, group_id, NULL AS reason FROM pin_history WHERE pinned_at >= ? AND pinned_at < ? ORDER BY pinned_at DESC, id DESC LIMIT ?)`
+    );
+    binds.push(startIso, endIso, branchLimit);
   }
   if (kind === "all" || kind === "alerts") {
-    parts.push(`SELECT id, 'alerts' AS kind, missed_at AS at, telegram_user_id AS telegram_id, name, group_name, group_id, reason_text AS reason FROM missing_sale_photo_alerts WHERE missed_at >= ? AND missed_at < ?`);
-    binds.push(startIso, endIso);
+    countStmts.push(
+      db.prepare(`SELECT COUNT(*) AS c FROM missing_sale_photo_alerts WHERE missed_at >= ? AND missed_at < ?`).bind(startIso, endIso)
+    );
+    parts.push(
+      `SELECT * FROM (SELECT id, 'alerts' AS kind, missed_at AS at, telegram_user_id AS telegram_id, name, group_name, group_id, reason_text AS reason FROM missing_sale_photo_alerts WHERE missed_at >= ? AND missed_at < ? ORDER BY missed_at DESC, id DESC LIMIT ?)`
+    );
+    binds.push(startIso, endIso, branchLimit);
   }
   const unionSql = parts.join(" UNION ALL ");
-  const offset = (Math.max(1, Number(page)) - 1) * Math.max(1, Number(size));
-  const [cntRes, rowsRes] = await db.batch([
-    db.prepare(`SELECT COUNT(*) AS c FROM (${unionSql})`).bind(...binds),
-    db.prepare(`SELECT * FROM (${unionSql}) ORDER BY at DESC, kind ASC, id DESC LIMIT ? OFFSET ?`).bind(...binds, Number(size), offset),
+  const batchRes = await db.batch([
+    ...countStmts,
+    db.prepare(`SELECT * FROM (${unionSql}) ORDER BY at DESC, kind ASC, id DESC LIMIT ? OFFSET ?`).bind(...binds, sizeNum, offset),
   ]);
+  const total = countStmts.reduce((sum, _, idx) => sum + Number(batchRes[idx]?.results?.[0]?.c || 0), 0);
+  const rowsRes = batchRes[countStmts.length];
   const events = (rowsRes.results || []).map((row) => {
     let detail = row.kind === "alerts" ? row.reason || "Awaiting reason" : row.kind === "pins" ? "Location received" : "Report received";
     if (row.kind === "reports" && row.reason) {
@@ -1019,7 +1041,7 @@ export async function handleActivity(db, days = 7, kind = "all", page = 1, size 
       detail,
     };
   });
-  return { total: Number(cntRes.results?.[0]?.c || 0), page: Number(page), size: Number(size), events };
+  return { total, page: pageNum, size: sizeNum, events };
 }
 
 export async function handleMissingReport(db, fromDate, toDate) {

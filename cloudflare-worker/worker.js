@@ -74,6 +74,7 @@ const EDGE_CACHEABLE_API = new Set([
   "/api/report-daily/products",
   "/api/analytics",
   "/api/missing-report",
+  "/api/activity",
 ]);
 
 const MEM_API_CACHE = new Map();
