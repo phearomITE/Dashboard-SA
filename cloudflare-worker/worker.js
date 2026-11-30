@@ -92,7 +92,7 @@ function wrapDbWithUsageTracker(db, env, ctx) {
   const flushIfNeeded = () => {
     const now = Date.now();
     if (pendingReads === 0 && pendingWrites === 0) return;
-    if (pendingReads < 500 && pendingWrites < 50 && now - lastUsageFlushMs < 15000) return;
+    if (pendingReads < 50000 && pendingWrites < 500 && now - lastUsageFlushMs < 300000) return;
     const addR = pendingReads;
     const addW = pendingWrites;
     pendingReads = 0;

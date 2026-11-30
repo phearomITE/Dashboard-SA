@@ -33,12 +33,20 @@ function getWindowBounds(d) {
   return [formatLocalISO(start), formatLocalISO(end)];
 }
 
+const MEM_GEO = new Map();
+const MEM_SEEN_GU = new Map();
+const MEM_TG_UPD = new Set();
+const MEM_TG_MSG = new Map();
+const MEM_PREV_PIN = new Map();
+
+function capMap(m, max = 3000) {
+  if (m.size > max) m.clear();
+}
+
 async function resolveGeoFromD1(db, env, lat, lon) {
-  const geoKey = `_geo:${lat.toFixed(2)}:${lon.toFixed(2)}`;
-  if (env?.ASSETS_KV) {
-    const cached = await env.ASSETS_KV.get(geoKey, "json").catch(() => null);
-    if (Array.isArray(cached) && cached.length === 3) return cached;
-  }
+  const geoKey = `${lat.toFixed(2)}:${lon.toFixed(2)}`;
+  const cached = MEM_GEO.get(geoKey);
+  if (cached) return cached;
   // Uses idx_pin_lat_lon (lat, lon) bounding box; avoids full-table fallback scans that burn D1 Rows Read
   const row = await db
     .prepare(
@@ -51,7 +59,8 @@ async function resolveGeoFromD1(db, env, lat, lon) {
     .first();
   if (row) {
     const out = [row.province || "", row.district || "", row.commune || ""];
-    if (env?.ASSETS_KV) await env.ASSETS_KV.put(geoKey, JSON.stringify(out), { expirationTtl: 604800 }).catch(() => {});
+    capMap(MEM_GEO, 2000);
+    MEM_GEO.set(geoKey, out);
     return out;
   }
   const wider = await db
@@ -64,7 +73,10 @@ async function resolveGeoFromD1(db, env, lat, lon) {
     .bind(lat - 0.2, lat + 0.2, lon - 0.2, lon + 0.2)
     .first();
   const out = wider ? [wider.province || "", wider.district || "", wider.commune || ""] : ["", "", ""];
-  if (wider && env?.ASSETS_KV) await env.ASSETS_KV.put(geoKey, JSON.stringify(out), { expirationTtl: 604800 }).catch(() => {});
+  if (wider) {
+    capMap(MEM_GEO, 2000);
+    MEM_GEO.set(geoKey, out);
+  }
   return out;
 }
 
@@ -75,13 +87,11 @@ async function ensureGroupAndUser(db, env, chat, sender, nowIso) {
   const fullName = [sender.first_name, sender.last_name].filter(Boolean).join(" ").trim() || sender.username || String(tid);
   const uname = sender.username || null;
   const sig = `${gname}|${fullName}|${uname || ""}`;
-  const kvKey = `_seen_gu:${gid}:${tid}`;
+  const guKey = `${gid}:${tid}`;
 
-  if (env?.ASSETS_KV) {
-    const cached = await env.ASSETS_KV.get(kvKey, "json").catch(() => null);
-    if (cached && cached.sig === sig && cached.saUserId) {
-      return { saUserId: cached.saUserId, region: cached.region || regionFromGroup(gname), dealer: cached.dealer || "" };
-    }
+  const cached = MEM_SEEN_GU.get(guKey);
+  if (cached && cached.sig === sig && cached.saUserId && Date.now() - cached.ts < 6 * 3600 * 1000) {
+    return { saUserId: cached.saUserId, region: cached.region || regionFromGroup(gname), dealer: cached.dealer || "" };
   }
 
   await db
@@ -103,9 +113,8 @@ async function ensureGroupAndUser(db, env, chat, sender, nowIso) {
       .bind(fullName, uname, gname, nowIso, existing.id)
       .run();
     const out = { saUserId: existing.id, region: existing.region || regionFromGroup(gname), dealer: existing.dealer || "" };
-    if (env?.ASSETS_KV) {
-      await env.ASSETS_KV.put(kvKey, JSON.stringify({ sig, ...out }), { expirationTtl: 21600 }).catch(() => {});
-    }
+    capMap(MEM_SEEN_GU, 2000);
+    MEM_SEEN_GU.set(guKey, { sig, ts: Date.now(), ...out });
     return out;
   }
 
@@ -504,7 +513,7 @@ export async function handleTelegramWebhook(request, db, env) {
     const rLat = rLoc ? Number(rLoc.latitude) : null;
     const rLon = rLoc ? Number(rLoc.longitude) : null;
     const msgIdNum = Number(msg.message_id);
-    const msgKvKey = `_tg_msg:${gid}:${tid}:${msgIdNum}`;
+    const msgMemKey = `${gid}:${tid}:${msgIdNum}`;
     const isEdit = Boolean(update.edited_message);
     let existing = null;
     if (isEdit) {
@@ -512,9 +521,8 @@ export async function handleTelegramWebhook(request, db, env) {
         .prepare(`SELECT id FROM sale_photo_reports WHERE group_id = ? AND telegram_user_id = ? AND telegram_message_id = ? LIMIT 1`)
         .bind(gid, tid, msgIdNum)
         .first();
-    } else if (env?.ASSETS_KV) {
-      const seenMsg = await env.ASSETS_KV.get(msgKvKey).catch(() => null);
-      if (seenMsg) existing = { id: Number(seenMsg) || true };
+    } else if (MEM_TG_MSG.has(msgMemKey)) {
+      existing = { id: MEM_TG_MSG.get(msgMemKey) };
     }
     if (existing) {
       if (text && typeof existing.id === "number") {
@@ -546,9 +554,8 @@ export async function handleTelegramWebhook(request, db, env) {
           winEnd
         )
         .run();
-      if (env?.ASSETS_KV) {
-        await env.ASSETS_KV.put(msgKvKey, String(insRep?.meta?.last_row_id || 1), { expirationTtl: 86400 }).catch(() => {});
-      }
+      capMap(MEM_TG_MSG, 3000);
+      MEM_TG_MSG.set(msgMemKey, insRep?.meta?.last_row_id || true);
     }
   }
 
@@ -557,28 +564,27 @@ export async function handleTelegramWebhook(request, db, env) {
     const lat = Number(msg.location.latitude);
     const lon = Number(msg.location.longitude);
     const updateId = update.update_id ? Number(update.update_id) : null;
-    const updKvKey = updateId ? `_tg_upd:${updateId}` : null;
-    const dup = updKvKey && env?.ASSETS_KV ? await env.ASSETS_KV.get(updKvKey).catch(() => null) : null;
+    const dup = updateId ? MEM_TG_UPD.has(updateId) : false;
     if (!dup) {
-      if (updKvKey && env?.ASSETS_KV) {
-        await env.ASSETS_KV.put(updKvKey, "1", { expirationTtl: 86400 }).catch(() => {});
+      if (updateId) {
+        if (MEM_TG_UPD.size > 5000) MEM_TG_UPD.clear();
+        MEM_TG_UPD.add(updateId);
       }
       const [prov, dist, comm] = await resolveGeoFromD1(db, env, lat, lon);
       const linkedCaption = sameReply ? String(replied?.caption || replied?.text || "") : "";
       const details = looksLikeSaleForm(linkedCaption) ? reportDetails(linkedCaption) : {};
       const todayKey = localTodayStr(localDt);
       const todayStart = `${todayKey}T00:00:00`;
-      const prevKvKey = `_prev_pin:${gid}:${tid}:${todayKey}`;
-      let prevPin = env?.ASSETS_KV ? await env.ASSETS_KV.get(prevKvKey, "json").catch(() => null) : null;
+      const prevMemKey = `${gid}:${tid}:${todayKey}`;
+      let prevPin = MEM_PREV_PIN.get(prevMemKey) || null;
       if (!prevPin) {
         prevPin = await db
           .prepare(`SELECT lat, lon FROM pin_history WHERE pinned_at >= ? AND telegram_user_id = ? AND group_id = ? ORDER BY pinned_at DESC LIMIT 1`)
           .bind(todayStart, tid, gid)
           .first();
       }
-      if (env?.ASSETS_KV) {
-        await env.ASSETS_KV.put(prevKvKey, JSON.stringify({ lat, lon }), { expirationTtl: 86400 }).catch(() => {});
-      }
+      capMap(MEM_PREV_PIN, 2000);
+      MEM_PREV_PIN.set(prevMemKey, { lat, lon });
       let legKm = 0.01;
       if (prevPin) {
         legKm = Math.max(0.01, Math.round(haversineKm(Number(prevPin.lat), Number(prevPin.lon), lat, lon) * 100) / 100);
