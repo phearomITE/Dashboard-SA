@@ -517,9 +517,10 @@ export async function handleTelegramWebhook(request, db, env) {
     const isEdit = Boolean(update.edited_message);
     let existing = null;
     if (isEdit) {
+      const todayStart = `${localTodayStr(localDt)}T00:00:00`;
       existing = await db
-        .prepare(`SELECT id FROM sale_photo_reports WHERE group_id = ? AND telegram_user_id = ? AND telegram_message_id = ? LIMIT 1`)
-        .bind(gid, tid, msgIdNum)
+        .prepare(`SELECT id FROM sale_photo_reports WHERE submitted_at >= ? AND group_id = ? AND telegram_user_id = ? AND telegram_message_id = ? LIMIT 1`)
+        .bind(todayStart, gid, tid, msgIdNum)
         .first();
     } else if (MEM_TG_MSG.has(msgMemKey)) {
       existing = { id: MEM_TG_MSG.get(msgMemKey) };

@@ -372,6 +372,10 @@ export default {
       return new Response("Not Found", { status: 404 });
     } catch (err) {
       ctx.waitUntil(sendHermesAlert(env.DB, env, path.startsWith("/telegram") ? "telegram" : "dashboard_api", err?.stack || err?.message || String(err)));
+      // Never return 500 to Telegram webhook — returning 500 causes Telegram to queue and replay a massive retry storm later
+      if (path.startsWith("/telegram")) {
+        return new Response("ok", { status: 200 });
+      }
       return jsonResponse({ detail: String(err?.message || err) }, 500);
     }
   },
