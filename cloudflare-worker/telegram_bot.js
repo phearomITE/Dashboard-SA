@@ -384,6 +384,28 @@ async function handleCommand(db, env, msg, cmd, argsText) {
         `✅ Core business tables (Master SA, Pins, Reports, Groups, Holidays) untouched.`
     );
   }
+  if (cmd === "purge_before") {
+    const targetDay = /^\d{4}-\d{2}-\d{2}$/.test(argsText) ? argsText : "2026-11-01";
+    const cutoff = `${targetDay}T00:00:00`;
+    try {
+      const [rRes, pRes, mRes, vRes] = await db.batch([
+        db.prepare(`DELETE FROM sale_photo_reports WHERE id IN (SELECT id FROM sale_photo_reports WHERE submitted_at < ? LIMIT 1000)`).bind(cutoff),
+        db.prepare(`DELETE FROM pin_history WHERE id IN (SELECT id FROM pin_history WHERE pinned_at < ? LIMIT 1000)`).bind(cutoff),
+        db.prepare(`DELETE FROM missing_sale_photo_alerts WHERE id IN (SELECT id FROM missing_sale_photo_alerts WHERE missed_at < ? LIMIT 1000)`).bind(cutoff),
+        db.prepare(`DELETE FROM voice_reason_history WHERE id IN (SELECT id FROM voice_reason_history WHERE received_at < ? LIMIT 1000)`).bind(cutoff),
+      ]);
+      return reply(
+        `🧹 <b>Batched Purge Before <code>${targetDay}</code> (max 1,000/table)</b>\n` +
+          `• <code>sale_photo_reports</code> deleted: <b>${rRes.meta?.changes || 0}</b>\n` +
+          `• <code>pin_history</code> deleted: <b>${pRes.meta?.changes || 0}</b>\n` +
+          `• <code>missing_sale_photo_alerts</code> deleted: <b>${mRes.meta?.changes || 0}</b>\n` +
+          `• <code>voice_reason_history</code> deleted: <b>${vRes.meta?.changes || 0}</b>\n` +
+          `💡 Run <code>/purge_before ${targetDay}</code> again if any table hit 1,000.`
+      );
+    } catch (e) {
+      return reply(`⚠️ <b>Purge paused (D1 daily write limit reached):</b> <code>${String(e?.message || e).slice(0, 120)}</code>\nTry again after <b>07:00 ICT</b> reset.`);
+    }
+  }
   if (cmd === "stop_miss_alert") {
     await db.prepare(`UPDATE monitoring_preferences SET missing_report_followup_enabled = 0 WHERE id = 1`).run();
     return reply("⏸ <b>Missing Report follow-up paused for today.</b>\n24/7 check-in & photo tracking remains ON. Auto-resumes next working day.");
