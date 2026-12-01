@@ -35,9 +35,12 @@ function getWindowBounds(d) {
 
 const MEM_GEO = new Map();
 const MEM_SEEN_GU = new Map();
+const MEM_SEEN_GROUP = new Map();
 const MEM_TG_UPD = new Set();
 const MEM_TG_MSG = new Map();
+const MEM_TG_ALBUM = new Set();
 const MEM_PREV_PIN = new Map();
+const MEM_SA_PIN_UPD = new Map();
 
 function capMap(m, max = 3000) {
   if (m.size > max) m.clear();
@@ -94,24 +97,30 @@ async function ensureGroupAndUser(db, env, chat, sender, nowIso) {
     return { saUserId: cached.saUserId, region: cached.region || regionFromGroup(gname), dealer: cached.dealer || "" };
   }
 
-  await db
-    .prepare(
-      `INSERT INTO telegram_groups (group_id, group_name, is_active, created_at, updated_at)
-       VALUES (?, ?, 1, ?, ?)
-       ON CONFLICT(group_id) DO UPDATE SET group_name = excluded.group_name, updated_at = excluded.updated_at`
-    )
-    .bind(gid, gname, nowIso, nowIso)
-    .run();
+  if (MEM_SEEN_GROUP.get(gid) !== gname) {
+    await db
+      .prepare(
+        `INSERT INTO telegram_groups (group_id, group_name, is_active, created_at, updated_at)
+         VALUES (?, ?, 1, ?, ?)
+         ON CONFLICT(group_id) DO UPDATE SET group_name = excluded.group_name, updated_at = excluded.updated_at WHERE telegram_groups.group_name != excluded.group_name`
+      )
+      .bind(gid, gname, nowIso, nowIso)
+      .run();
+    capMap(MEM_SEEN_GROUP, 500);
+    MEM_SEEN_GROUP.set(gid, gname);
+  }
 
   const existing = await db
-    .prepare(`SELECT "Id" AS id, region, dealer FROM sa_users WHERE telegram_user_id = ? AND group_id = ?`)
+    .prepare(`SELECT "Id" AS id, "Name" AS name, "Username" AS uname, group_name, region, dealer FROM sa_users WHERE telegram_user_id = ? AND group_id = ?`)
     .bind(tid, gid)
     .first();
   if (existing) {
-    await db
-      .prepare(`UPDATE sa_users SET "Name" = ?, "Username" = COALESCE(?, "Username"), group_name = ?, updated_at = ? WHERE "Id" = ?`)
-      .bind(fullName, uname, gname, nowIso, existing.id)
-      .run();
+    if (existing.name !== fullName || (uname && existing.uname !== uname) || existing.group_name !== gname) {
+      await db
+        .prepare(`UPDATE sa_users SET "Name" = ?, "Username" = COALESCE(?, "Username"), group_name = ?, updated_at = ? WHERE "Id" = ?`)
+        .bind(fullName, uname, gname, nowIso, existing.id)
+        .run();
+    }
     const out = { saUserId: existing.id, region: existing.region || regionFromGroup(gname), dealer: existing.dealer || "" };
     capMap(MEM_SEEN_GU, 2000);
     MEM_SEEN_GU.set(guKey, { sig, ts: Date.now(), ...out });
@@ -514,6 +523,7 @@ export async function handleTelegramWebhook(request, db, env) {
     const rLon = rLoc ? Number(rLoc.longitude) : null;
     const msgIdNum = Number(msg.message_id);
     const msgMemKey = `${gid}:${tid}:${msgIdNum}`;
+    const albumKey = msg.media_group_id ? `${gid}:${tid}:${msg.media_group_id}` : null;
     const isEdit = Boolean(update.edited_message);
     let existing = null;
     if (isEdit) {
@@ -524,6 +534,9 @@ export async function handleTelegramWebhook(request, db, env) {
         .first();
     } else if (MEM_TG_MSG.has(msgMemKey)) {
       existing = { id: MEM_TG_MSG.get(msgMemKey) };
+    } else if (albumKey && MEM_TG_ALBUM.has(albumKey) && !text) {
+      // Smart album filter: skip extra captionless photos in the same Telegram media_group_id
+      existing = { id: true };
     }
     if (existing) {
       if (text && typeof existing.id === "number") {
@@ -557,6 +570,10 @@ export async function handleTelegramWebhook(request, db, env) {
         .run();
       capMap(MEM_TG_MSG, 3000);
       MEM_TG_MSG.set(msgMemKey, insRep?.meta?.last_row_id || true);
+      if (albumKey) {
+        if (MEM_TG_ALBUM.size > 3000) MEM_TG_ALBUM.clear();
+        MEM_TG_ALBUM.add(albumKey);
+      }
     }
   }
 
@@ -621,10 +638,15 @@ export async function handleTelegramWebhook(request, db, env) {
           winEnd
         )
         .run();
-      await db
-        .prepare(`UPDATE sa_users SET lat = ?, lon = ?, "Map_Link" = ?, last_pin_at = ?, updated_at = ? WHERE telegram_user_id = ? AND group_id = ?`)
-        .bind(lat, lon, `https://maps.google.com/?q=${lat},${lon}`, nowIso, nowIso, tid, gid)
-        .run();
+      const lastPinUpd = MEM_SA_PIN_UPD.get(`${gid}:${tid}`) || 0;
+      if (Date.now() - lastPinUpd >= 300000) {
+        await db
+          .prepare(`UPDATE sa_users SET lat = ?, lon = ?, "Map_Link" = ?, last_pin_at = ?, updated_at = ? WHERE telegram_user_id = ? AND group_id = ?`)
+          .bind(lat, lon, `https://maps.google.com/?q=${lat},${lon}`, nowIso, nowIso, tid, gid)
+          .run();
+        capMap(MEM_SA_PIN_UPD, 2000);
+        MEM_SA_PIN_UPD.set(`${gid}:${tid}`, Date.now());
+      }
     }
   }
 
