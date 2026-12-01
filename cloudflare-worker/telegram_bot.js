@@ -765,11 +765,30 @@ export async function handleCronScheduled(db, env) {
 
   const pinSet = new Set((pinsRes.results || []).map((r) => `${r.group_id}|${r.telegram_user_id}`));
   const repSet = new Set((repsRes.results || []).map((r) => `${r.group_id}|${r.telegram_user_id}`));
+  const DEFAULT_CONTROLLERS_BY_REGION = {
+    R1: [
+      { name: "Sovannry On CE(R1)", username: "OnSovannry", user_id: 827319746 },
+      { name: "Sum Voleak (R1)", username: "im_voleak", user_id: 655365866 },
+    ],
+    R2: [{ name: "Rathchantha Nøp (R2)", username: "Rathchantha_Np", user_id: 1488407142 }],
+    R3: [
+      { name: "Sovannry On CE(R1)", username: "OnSovannry", user_id: 827319746 },
+      { name: "Sum Voleak (R1)", username: "im_voleak", user_id: 655365866 },
+    ],
+    R4: [{ name: "Noeum Makly CE (R4)", username: "Makly009", user_id: 1037692560 }],
+    R5: [{ name: "Chan Sela CE(R5)", username: "chan_sela", user_id: 672970722 }],
+    R6: [{ name: "Maneth Houth CE (R6-R7)", username: "", user_id: 927032371 }],
+    R7: [{ name: "Maneth Houth CE (R6-R7)", username: "", user_id: 927032371 }],
+    R8: [{ name: "Noeum Makly CE (R4)", username: "Makly009", user_id: 1037692560 }],
+  };
   const ctrlByRegion = new Map();
   for (const c of ctrlRes.results || []) {
     const reg = String(c.region || "").toUpperCase();
     if (!ctrlByRegion.has(reg)) ctrlByRegion.set(reg, []);
     ctrlByRegion.get(reg).push(c);
+  }
+  for (const [reg, list] of Object.entries(DEFAULT_CONTROLLERS_BY_REGION)) {
+    if (!ctrlByRegion.has(reg)) ctrlByRegion.set(reg, list);
   }
   const missTodayMap = new Map();
   for (const m of missCntRes.results || []) {
