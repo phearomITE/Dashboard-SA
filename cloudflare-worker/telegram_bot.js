@@ -41,6 +41,7 @@ const MEM_TG_MSG = new Map();
 const MEM_TG_ALBUM = new Set();
 const MEM_PREV_PIN = new Map();
 const MEM_SA_PIN_UPD = new Map();
+const MEM_MISSED_TODAY = new Set();
 
 function capMap(m, max = 3000) {
   if (m.size > max) m.clear();
@@ -732,15 +733,18 @@ export async function handleTelegramWebhook(request, db, env) {
     }
   }
 
-  // 3. Track Missing-Report Reason (text or voice reply in group)
+  // 3. Track Missing-Report Reason (only when replying to bot, voice message, or user missed today)
   const hasVoice = Boolean(msg.voice || msg.audio);
+  const isReplyToBot = Boolean(replied?.from?.is_bot);
   const cleanReason = hasVoice
     ? text || "[Voice Reason]"
     : !hasPhoto && !msg.location && text && !text.startsWith("/") && !looksLikeSaleForm(text)
     ? text.trim()
     : "";
-  if (gid < 0 && cleanReason && cleanReason.length >= 2) {
-    const todayStart = `${localTodayStr(localDt)}T00:00:00`;
+  const todayKeyStr = localTodayStr(localDt);
+  const missedMemKey = `${todayKeyStr}:${gid}:${tid}`;
+  if (gid < 0 && cleanReason && cleanReason.length >= 2 && (hasVoice || isReplyToBot || MEM_MISSED_TODAY.has(missedMemKey))) {
+    const todayStart = `${todayKeyStr}T00:00:00`;
     const openAlert = await db
       .prepare(
         `SELECT id FROM missing_sale_photo_alerts
@@ -757,6 +761,7 @@ export async function handleTelegramWebhook(request, db, env) {
         .bind(cleanReason.slice(0, 500), nowIso, openAlert.id)
         .run()
         .catch(() => {});
+      MEM_MISSED_TODAY.delete(missedMemKey);
     }
   }
 
@@ -957,6 +962,8 @@ export async function handleCronScheduled(db, env) {
           ? `<a href="https://t.me/${escHtml(uname)}">@${escHtml(uname)}</a>`
           : "No username";
       const missCount = (missTodayMap.get(`${g.group_id}|${u.telegram_user_id}`) || 0) + 1;
+      if (MEM_MISSED_TODAY.size > 3000) MEM_MISSED_TODAY.clear();
+      MEM_MISSED_TODAY.add(`${today}:${g.group_id}:${u.telegram_user_id}`);
       lines.push(`${idx + 1}. ${posLabel(u)} | ${escHtml(u.Name || "")} | ${mention} : ${missCount}ដង`);
       await db
         .prepare(
