@@ -748,7 +748,8 @@ export async function handleCronScheduled(db, env) {
   const winStartIso = formatLocalISO(winStartDt);
   const winEndIso = formatLocalISO(winEndDt);
 
-  const [groupsRes, usersRes, pinsRes, repsRes] = await db.batch([
+  const todayStart = `${today}T00:00:00`;
+  const [groupsRes, usersRes, pinsRes, repsRes, ctrlRes, missCntRes] = await db.batch([
     db.prepare(`SELECT group_id, group_name FROM telegram_groups WHERE is_active = 1 AND group_id < 0`),
     db.prepare(
       `SELECT * FROM sa_users
@@ -758,17 +759,45 @@ export async function handleCronScheduled(db, env) {
     ).bind(winStartIso, winStartIso, winEndIso),
     db.prepare(`SELECT DISTINCT group_id, telegram_user_id FROM pin_history WHERE group_id < 0 AND pinned_at >= ? AND pinned_at <= ?`).bind(graceStart, graceEnd),
     db.prepare(`SELECT DISTINCT group_id, telegram_user_id FROM sale_photo_reports WHERE group_id < 0 AND submitted_at >= ? AND submitted_at <= ?`).bind(graceStart, graceEnd),
+    db.prepare(`SELECT region, name, username, user_id FROM regional_controllers`),
+    db.prepare(`SELECT group_id, telegram_user_id, COUNT(*) AS c FROM missing_sale_photo_alerts WHERE missed_at >= ? GROUP BY group_id, telegram_user_id`).bind(todayStart),
   ]);
 
   const pinSet = new Set((pinsRes.results || []).map((r) => `${r.group_id}|${r.telegram_user_id}`));
   const repSet = new Set((repsRes.results || []).map((r) => `${r.group_id}|${r.telegram_user_id}`));
+  const ctrlByRegion = new Map();
+  for (const c of ctrlRes.results || []) {
+    const reg = String(c.region || "").toUpperCase();
+    if (!ctrlByRegion.has(reg)) ctrlByRegion.set(reg, []);
+    ctrlByRegion.get(reg).push(c);
+  }
+  const missTodayMap = new Map();
+  for (const m of missCntRes.results || []) {
+    missTodayMap.set(`${m.group_id}|${m.telegram_user_id}`, Number(m.c || 0));
+  }
   const usersByGroup = new Map();
   for (const u of usersRes.results || []) {
     if (!usersByGroup.has(u.group_id)) usersByGroup.set(u.group_id, []);
     usersByGroup.get(u.group_id).push(u);
   }
 
-  const label = `${pad2(winStartDt.getUTCHours())}:${pad2(winStartDt.getUTCMinutes())} - ${pad2(hour)}:${pad2(minute)}`;
+  const escHtml = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const fmtAmPm = (dt) => {
+    const h24 = dt.getUTCHours();
+    const ampm = h24 >= 12 ? "PM" : "AM";
+    const h12 = h24 % 12 || 12;
+    return `${pad2(h12)}:${pad2(dt.getUTCMinutes())} ${ampm}`;
+  };
+  const fmtDateDMY = (dt) => `${pad2(dt.getUTCDate())}/${pad2(dt.getUTCMonth() + 1)}/${dt.getUTCFullYear()}`;
+  const posLabel = (u) => {
+    const raw = String(u.position || "SA").trim().toLowerCase().replace(/[_-]/g, " ");
+    if (raw.includes("leader")) return "SA Team Leader";
+    if (raw.includes("commando") || raw.includes("cammondo")) return "Commando";
+    return "SA";
+  };
+  const dateDMY = fmtDateDMY(winStartDt);
+  const timeRange = `${fmtAmPm(winStartDt)} - ${fmtAmPm(winEndDt)}`;
+
   for (const g of groupsRes.results || []) {
     const members = usersByGroup.get(g.group_id) || [];
     const missing = members.filter((u) => {
@@ -777,10 +806,47 @@ export async function handleCronScheduled(db, env) {
     });
     if (!missing.length) continue;
 
-    const lines = [`⏰ <b>Missing Sale Photo / GPS (${label})</b>`];
-    for (const u of missing) {
-      const tag = u.Username ? `@${String(u.Username).replace(/^@/, "")}` : `<a href="tg://user?id=${u.telegram_user_id}">${u.Name}</a>`;
-      lines.push(`• ${tag}`);
+    const reg = String(regionFromGroup(g.group_name) || "").toUpperCase();
+    const ctrls = ctrlByRegion.get(reg) || [];
+    const fmtCtrl = (c) => {
+      const cname = escHtml(c.name || "");
+      const uname = String(c.username || "").replace(/^@/, "").trim();
+      const uid = Number(c.user_id || 0);
+      if (uid > 0) {
+        return uname ? `${cname} | <a href="tg://user?id=${uid}">@${escHtml(uname)}</a>` : `<a href="tg://user?id=${uid}">${cname}</a>`;
+      }
+      return uname ? `${cname} | @${escHtml(uname)}` : cname;
+    };
+    const ctrlLine =
+      ctrls.length === 1
+        ? `Controller: ${fmtCtrl(ctrls[0])}`
+        : ctrls.length > 1
+        ? `Controllers:\n${ctrls.map((c, idx) => `${idx + 1}. ${fmtCtrl(c)}`).join("\n")}`
+        : `Controller: ${escHtml(reg || "Regional Controller")}`;
+
+    const lines = [
+      `➡️🔴 បងៗមិនទាន់បានទម្លាក់រូបភាពលក់`,
+      ``,
+      `Date: ${dateDMY}`,
+      `Group: ${escHtml(g.group_name)}`,
+      `Time Submitted: ${timeRange}`,
+      `Total: ${missing.length}`,
+      ``,
+      ctrlLine,
+      ``,
+    ];
+    for (let idx = 0; idx < missing.length; idx++) {
+      const u = missing[idx];
+      const tid = Number(u.telegram_user_id || 0);
+      const uname = String(u.Username || "").replace(/^@/, "").trim();
+      const mention =
+        tid > 0
+          ? `<a href="tg://user?id=${tid}">${uname ? `@${escHtml(uname)}` : "Mention user"}</a>`
+          : uname
+          ? `<a href="https://t.me/${escHtml(uname)}">@${escHtml(uname)}</a>`
+          : "No username";
+      const missCount = (missTodayMap.get(`${g.group_id}|${u.telegram_user_id}`) || 0) + 1;
+      lines.push(`${idx + 1}. ${posLabel(u)} | ${escHtml(u.Name || "")} | ${mention} : ${missCount}ដង`);
       await db
         .prepare(
           `INSERT OR IGNORE INTO missing_sale_photo_alerts
