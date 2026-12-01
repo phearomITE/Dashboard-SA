@@ -385,7 +385,19 @@ async function handleCommand(db, env, msg, cmd, argsText) {
     );
   }
   if (cmd === "purge_before") {
-    const targetDay = /^\d{4}-\d{2}-\d{2}$/.test(argsText) ? argsText : "2026-11-01";
+    if (!GLOBAL_MANAGEMENT_USER_IDS.has(senderId)) {
+      return reply("⛔ This command is restricted to management.");
+    }
+    const targetDay = argsText.trim();
+    const cutoffDate = new Date(`${targetDay}T00:00:00Z`);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(targetDay) ||
+      Number.isNaN(cutoffDate.getTime()) ||
+      cutoffDate.toISOString().slice(0, 10) !== targetDay ||
+      targetDay > localTodayStr(now)
+    ) {
+      return reply("Usage: <code>/purge_before YYYY-MM-DD</code>. Enter a valid date up to today.");
+    }
     const cutoff = `${targetDay}T00:00:00`;
     try {
       const [rRes, pRes, mRes, vRes] = await db.batch([
@@ -458,21 +470,24 @@ async function sendHermesAlert(db, env, component, errMsg) {
   try {
     const nowIso = formatLocalISO();
     const msg = String(errMsg || "").slice(0, 500);
-    const sig = `cf:${component}:${msg.slice(0, 60)}`;
+    const isQuotaErr = /exceeded D1's free tier/i.test(msg);
+    const sig = isQuotaErr ? `cf:d1_quota:${msg.slice(0, 45)}` : `cf:${component}:${msg.slice(0, 60)}`;
     if (env?.ASSETS_KV) {
       const dedupeKey = `_hermes:err_dedupe:${sig.replace(/[^a-zA-Z0-9:_-]/g, "_").slice(0, 80)}`;
       const seen = await env.ASSETS_KV.get(dedupeKey).catch(() => null);
       if (seen) return;
-      await env.ASSETS_KV.put(dedupeKey, "1", { expirationTtl: 300 }).catch(() => {});
+      await env.ASSETS_KV.put(dedupeKey, "1", { expirationTtl: isQuotaErr ? 21600 : 300 }).catch(() => {});
     }
-    await db
-      .prepare(
-        `INSERT INTO incident_memory (error_signature, component, severity, symptoms, root_cause, playbook_name, resolution_steps, status, occurrence_count, auto_healed, recovery_seconds, verified_checks, detected_at)
-         VALUES (?, ?, 'error', ?, 'Cloudflare Worker runtime exception', 'escalate_unknown', 'Logged to D1 incident_memory & alerted SA_Controll', 'escalated', 1, 0, 0, 0, ?)`
-      )
-      .bind(sig, component, msg, nowIso)
-      .run()
-      .catch(() => {});
+    if (!isQuotaErr) {
+      await db
+        .prepare(
+          `INSERT INTO incident_memory (error_signature, component, severity, symptoms, root_cause, playbook_name, resolution_steps, status, occurrence_count, auto_healed, recovery_seconds, verified_checks, detected_at)
+           VALUES (?, ?, 'error', ?, 'Cloudflare Worker runtime exception', 'escalate_unknown', 'Logged to D1 incident_memory & alerted SA_Controll', 'escalated', 1, 0, 0, 0, ?)`
+        )
+        .bind(sig, component, msg, nowIso)
+        .run()
+        .catch(() => {});
+    }
 
     const prefs = await db
       .prepare(`SELECT hermes_enabled, controller_alert_group_id, hermes_error_topic_id FROM monitoring_preferences WHERE id = 1`)
@@ -498,6 +513,47 @@ async function sendHermesAlert(db, env, component, errMsg) {
 
 export { sendHermesAlert };
 
+async function saveMissingReason(db, env, msg, text) {
+  const alert = msg.reply_to_message;
+  const botId = Number(String(env.TELEGRAM_BOT_TOKEN || "").split(":")[0]);
+  if (!botId || !alert?.from?.is_bot || Number(alert.from.id) !== botId || !text || msg.location || looksLikeSaleForm(text)) {
+    return false;
+  }
+
+  const alertText = String(alert.text || "");
+  const window = alertText.match(/^⏰ Missing Sale Photo \/ GPS \(\d{2}:\d{2} - (\d{2}):([0-5]\d)\)(?:\r?\n|$)/)
+    || (alertText.startsWith("➡️🔴 បងៗមិនទាន់បានទម្លាក់រូបភាពលក់")
+      ? alertText.match(/^Time Submitted: \d{1,2}:\d{2} (?:AM|PM) - (\d{1,2}):([0-5]\d) (AM|PM)\r?$/m)
+      : null);
+  if (!window) return false;
+
+  const reason = text.replace(/(?<![\p{L}\p{N}_])@[A-Za-z0-9_]{5,32}\b/gu, " ").replace(/\s+/g, " ").replace(/^[ |,-]+|[ |,-]+$/g, "");
+  if (!reason || !msg.message_id || !alert.message_id) return true;
+
+  // Older Worker alerts have no message ID on the row. Match their exact local window.
+  const alertHour = Number(window[1]);
+  const hour = window[3] ? alertHour % 12 + (window[3] === "PM" ? 12 : 0) : alertHour;
+  const windowEnd = alert.date && hour < 24
+    ? `${localTodayStr(localNowDate(Number(alert.date) * 1000))}T${pad2(hour)}:${window[2]}:00`
+    : null;
+  const submittedAt = formatLocalISO(localNowDate(Number(msg.edit_date || msg.date) * 1000 || Date.now()));
+  const groupId = Number(msg.chat.id);
+  const senderId = Number(msg.from.id);
+  await db.prepare(
+    `UPDATE missing_sale_photo_alerts
+     SET reason_text = ?, reason_submitted_at = ?, reason_message_id = ?,
+         alert_message_id = COALESCE(alert_message_id, ?)
+     WHERE group_id = ? AND telegram_user_id = ?
+       AND (alert_message_id = ? OR (alert_message_id IS NULL AND window_end = ?))
+       AND (reason_message_id IS NULL OR reason_message_id <= ?)
+       AND (reason_submitted_at IS NULL OR reason_submitted_at <= ?)
+       AND (reason_message_id IS NOT ? OR reason_text IS NOT ?)
+       AND EXISTS (SELECT 1 FROM sa_users WHERE group_id = ? AND telegram_user_id = ? AND is_from_list = 1)`
+  ).bind(reason, submittedAt, msg.message_id, alert.message_id, groupId, senderId, alert.message_id, windowEnd,
+    msg.message_id, submittedAt, msg.message_id, reason, groupId, senderId).run();
+  return true;
+}
+
 export async function handleTelegramWebhook(request, db, env) {
   if (env.TELEGRAM_WEBHOOK_SECRET) {
     const hdr = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
@@ -520,6 +576,10 @@ export async function handleTelegramWebhook(request, db, env) {
 
   // Group tracking (24/7 — Mon to Sun, including weekends & holidays)
   if (Number(msg.chat?.id || 0) >= 0) {
+    return new Response("ok");
+  }
+
+  if (await saveMissingReason(db, env, msg, text)) {
     return new Response("ok");
   }
 
@@ -672,6 +732,34 @@ export async function handleTelegramWebhook(request, db, env) {
     }
   }
 
+  // 3. Track Missing-Report Reason (text or voice reply in group)
+  const hasVoice = Boolean(msg.voice || msg.audio);
+  const cleanReason = hasVoice
+    ? text || "[Voice Reason]"
+    : !hasPhoto && !msg.location && text && !text.startsWith("/") && !looksLikeSaleForm(text)
+    ? text.trim()
+    : "";
+  if (gid < 0 && cleanReason && cleanReason.length >= 2) {
+    const todayStart = `${localTodayStr(localDt)}T00:00:00`;
+    const openAlert = await db
+      .prepare(
+        `SELECT id FROM missing_sale_photo_alerts
+         WHERE missed_at >= ? AND group_id = ? AND telegram_user_id = ?
+           AND (reason_text IS NULL OR reason_text = '')
+         ORDER BY missed_at DESC, id DESC LIMIT 1`
+      )
+      .bind(todayStart, gid, tid)
+      .first()
+      .catch(() => null);
+    if (openAlert?.id) {
+      await db
+        .prepare(`UPDATE missing_sale_photo_alerts SET reason_text = ?, reason_submitted_at = ? WHERE id = ?`)
+        .bind(cleanReason.slice(0, 500), nowIso, openAlert.id)
+        .run()
+        .catch(() => {});
+    }
+  }
+
   return new Response("ok");
 }
 
@@ -781,6 +869,7 @@ export async function handleCronScheduled(db, env) {
     R7: [{ name: "Maneth Houth CE (R6-R7)", username: "", user_id: 927032371 }],
     R8: [{ name: "Noeum Makly CE (R4)", username: "Makly009", user_id: 1037692560 }],
   };
+  const CONTROLLER_TOPIC_BY_REGION = { R1: 306, R2: 300, R3: 306, R4: 303, R5: 2, R6: 309, R7: 309, R8: 303 };
   const ctrlByRegion = new Map();
   for (const c of ctrlRes.results || []) {
     const reg = String(c.region || "").toUpperCase();
@@ -816,6 +905,9 @@ export async function handleCronScheduled(db, env) {
   };
   const dateDMY = fmtDateDMY(winStartDt);
   const timeRange = `${fmtAmPm(winStartDt)} - ${fmtAmPm(winEndDt)}`;
+  const win24 = `${dateDMY} ${pad2(winStartDt.getUTCHours())}:${pad2(winStartDt.getUTCMinutes())}–${pad2(hour)}:${pad2(minute)}`;
+  const controllerGroupId = prefs?.controller_alert_group_id || -1004464440125;
+  const sendControllerCopy = (!prefs || prefs.controller_alerts_enabled !== 0) && Boolean(controllerGroupId);
 
   for (const g of groupsRes.results || []) {
     const members = usersByGroup.get(g.group_id) || [];
@@ -873,7 +965,8 @@ export async function handleCronScheduled(db, env) {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(u.telegram_user_id, g.group_id, g.group_name, u.Name, u.Username || null, u.region || null, u.dealer || null, u.position || "SA", nowIso, winStartIso, winEndIso)
-        .run();
+        .run()
+        .catch(() => {});
     }
     await tgCall(env, "sendMessage", {
       chat_id: g.group_id,
@@ -881,5 +974,32 @@ export async function handleCronScheduled(db, env) {
       disable_web_page_preview: true,
       text: lines.join("\n"),
     });
+
+    if (sendControllerCopy) {
+      const ctrlNames = ctrls.map((c) => c.name).filter(Boolean).join(", ") || reg || "Regional Controller";
+      let summary =
+        `⚠️ <b>Missing report · ${escHtml(g.group_name || String(g.group_id))}</b>\n` +
+        `Controller: ${escHtml(ctrlNames)}\n` +
+        `Window: ${win24}\n` +
+        `Missing: <b>${missing.length}</b>\n`;
+      for (const u of missing) {
+        const line = `\n• ${escHtml(u.Name || "")} · <code>${u.telegram_user_id}</code>`;
+        if (summary.length + line.length > 3900) {
+          summary += "\nMore members omitted from this message.";
+          break;
+        }
+        summary += line;
+      }
+      const topicPayload = {
+        chat_id: controllerGroupId,
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        text: summary,
+      };
+      if (CONTROLLER_TOPIC_BY_REGION[reg]) {
+        topicPayload.message_thread_id = CONTROLLER_TOPIC_BY_REGION[reg];
+      }
+      await tgCall(env, "sendMessage", topicPayload);
+    }
   }
 }
