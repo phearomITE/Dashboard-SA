@@ -775,16 +775,21 @@ export async function handleTelegramWebhook(request, db, env) {
  */
 async function ensureD1Indexes(db, env) {
   if (!env?.ASSETS_KV) return;
-  const done = await env.ASSETS_KV.get("_d1_indexes_v2_done").catch(() => null);
+  const done = await env.ASSETS_KV.get("_d1_indexes_v3_done").catch(() => null);
   if (done) return;
   try {
     await db.batch([
-      db.prepare(`CREATE INDEX IF NOT EXISTS idx_pin_pinned_at ON pin_history(pinned_at)`),
-      db.prepare(`CREATE INDEX IF NOT EXISTS idx_reports_submitted_at ON sale_photo_reports(submitted_at)`),
+      db.prepare(`DROP INDEX IF EXISTS idx_pin_pinned_at`),
+      db.prepare(`DROP INDEX IF EXISTS idx_pin_history_group`),
+      db.prepare(`DROP INDEX IF EXISTS idx_pin_event_at`),
+      db.prepare(`DROP INDEX IF EXISTS idx_reports_submitted_at`),
+      db.prepare(`DROP INDEX IF EXISTS idx_sale_reports_group`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_pin_history_pinned ON pin_history(pinned_at)`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_sale_reports_sub ON sale_photo_reports(submitted_at)`),
       db.prepare(`CREATE INDEX IF NOT EXISTS idx_incident_detected_at ON incident_memory(detected_at DESC, id DESC)`),
       db.prepare(`DELETE FROM incident_memory WHERE id NOT IN (SELECT id FROM incident_memory ORDER BY detected_at DESC, id DESC LIMIT 200)`),
     ]);
-    await env.ASSETS_KV.put("_d1_indexes_v2_done", "1", { expirationTtl: 86400 * 30 }).catch(() => {});
+    await env.ASSETS_KV.put("_d1_indexes_v3_done", "1", { expirationTtl: 86400 * 30 }).catch(() => {});
   } catch {
     // Will retry automatically on next cron tick (e.g. after UTC midnight quota reset)
   }
