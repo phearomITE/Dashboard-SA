@@ -775,18 +775,37 @@ export async function handleRoadRoute(body) {
   const allCoords = [];
   const allLegsKm = [];
   const chunkSize = 25;
-  try {
-    let idx = 0;
-    while (idx < pts.length - 1) {
-      const chunk = pts.slice(idx, idx + chunkSize);
-      const coordStr = chunk.map(([lat, lon]) => `${lon},${lat}`).join(";");
-      const resp = await fetch(
-        `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson&steps=false`
-      );
-      if (!resp.ok) return { available: false, legs_km: [], total_km: null, coordinates: [] };
-      const payload = await resp.json();
-      const route = payload?.routes?.[0];
-      if (payload?.code !== "Ok" || !route) return { available: false, legs_km: [], total_km: null, coordinates: [] };
+  const osrmBases = [
+    "https://router.project-osrm.org/route/v1/driving",
+    "https://routing.openstreetmap.de/routed-car/route/v1/driving",
+  ];
+
+  const fetchOsrmChunk = async (chunk) => {
+    const coordStr = chunk.map(([lat, lon]) => `${lon},${lat}`).join(";");
+    for (const base of osrmBases) {
+      try {
+        const resp = await fetch(`${base}/${coordStr}?overview=full&geometries=geojson&steps=false`, {
+          headers: { "User-Agent": "Dashboard-SA/1.0 (+https://dashboard-sa.dashboard-sa-kh.workers.dev)" },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!resp.ok) continue;
+        const payload = await resp.json();
+        const route = payload?.routes?.[0];
+        if (payload?.code === "Ok" && route) return route;
+      } catch {
+        // Try next OSRM endpoint or fallback
+      }
+    }
+    return null;
+  };
+
+  let idx = 0;
+  let usedOsrm = false;
+  while (idx < pts.length - 1) {
+    const chunk = pts.slice(idx, idx + chunkSize);
+    const route = await fetchOsrmChunk(chunk);
+    if (route) {
+      usedOsrm = true;
       const segCoords = (route.geometry?.coordinates || []).map(([lon, lat]) => [Number(lat), Number(lon)]);
       if (allCoords.length && segCoords.length) allCoords.push(...segCoords.slice(1));
       else allCoords.push(...segCoords);
@@ -797,17 +816,24 @@ export async function handleRoadRoute(body) {
         }
         allLegsKm.push(Math.max(0.01, Math.round(km * 100) / 100));
       });
-      idx += chunkSize - 1;
+    } else {
+      // Fallback: draw direct waypoint lineway and estimate road distance (1.25x Haversine)
+      if (allCoords.length) allCoords.push(...chunk.slice(1));
+      else allCoords.push(...chunk);
+      for (let li = 0; li < chunk.length - 1; li++) {
+        const km = haversineKm(chunk[li][0], chunk[li][1], chunk[li + 1][0], chunk[li + 1][1]) * 1.25;
+        allLegsKm.push(Math.max(0.01, Math.round(km * 100) / 100));
+      }
     }
-    return {
-      available: true,
-      legs_km: allLegsKm,
-      total_km: Math.round(allLegsKm.reduce((a, b) => a + b, 0) * 100) / 100,
-      coordinates: allCoords,
-    };
-  } catch {
-    return { available: false, legs_km: [], total_km: null, coordinates: [] };
+    idx += chunkSize - 1;
   }
+  return {
+    available: true,
+    source: usedOsrm ? "osrm" : "estimated",
+    legs_km: allLegsKm,
+    total_km: Math.round(allLegsKm.reduce((a, b) => a + b, 0) * 100) / 100,
+    coordinates: allCoords,
+  };
 }
 
 export async function handleAnalytics(db, days = 7, fromDate = null, toDate = null) {
