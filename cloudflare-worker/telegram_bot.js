@@ -931,6 +931,10 @@ export async function handleCronScheduled(db, env) {
   const controllerGroupId = prefs?.controller_alert_group_id || -1004464440125;
   const sendControllerCopy = (!prefs || prefs.controller_alerts_enabled !== 0) && Boolean(controllerGroupId);
 
+  const insertStmts = [];
+  const groupMessages = [];
+  const topicBuckets = new Map(); // topicKey -> { topicId, ctrlNames, blocks: [] }
+
   for (const g of groupsRes.results || []) {
     const members = usersByGroup.get(g.group_id) || [];
     const missing = members.filter((u) => {
@@ -968,6 +972,7 @@ export async function handleCronScheduled(db, env) {
       ctrlLine,
       ``,
     ];
+    const topicLines = [`• <b>${escHtml(g.group_name || String(g.group_id))}</b> (${missing.length}):`];
     for (let idx = 0; idx < missing.length; idx++) {
       const u = missing[idx];
       const tid = Number(u.telegram_user_id || 0);
@@ -982,37 +987,52 @@ export async function handleCronScheduled(db, env) {
       if (MEM_MISSED_TODAY.size > 3000) MEM_MISSED_TODAY.clear();
       MEM_MISSED_TODAY.add(`${today}:${g.group_id}:${u.telegram_user_id}`);
       lines.push(`${idx + 1}. ${posLabel(u)} | ${escHtml(u.Name || "")} | ${mention} : ${missCount}ដង`);
-      await db
-        .prepare(
-          `INSERT OR IGNORE INTO missing_sale_photo_alerts
-           (telegram_user_id, group_id, group_name, name, username, region, dealer, position, missed_at, window_start, window_end)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .bind(u.telegram_user_id, g.group_id, g.group_name, u.Name, u.Username || null, u.region || null, u.dealer || null, u.position || "SA", nowIso, winStartIso, winEndIso)
-        .run()
-        .catch(() => {});
+      topicLines.push(`  - ${escHtml(u.Name || "")} · <code>${u.telegram_user_id}</code>`);
+      insertStmts.push(
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO missing_sale_photo_alerts
+             (telegram_user_id, group_id, group_name, name, username, region, dealer, position, missed_at, window_start, window_end)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(u.telegram_user_id, g.group_id, g.group_name, u.Name, u.Username || null, u.region || null, u.dealer || null, u.position || "SA", nowIso, winStartIso, winEndIso)
+      );
     }
-    await tgCall(env, "sendMessage", {
-      chat_id: g.group_id,
-      parse_mode: "HTML",
-      disable_web_page_preview: true,
-      text: lines.join("\n"),
-    });
+    groupMessages.push({ chat_id: g.group_id, text: lines.join("\n") });
 
     if (sendControllerCopy) {
+      const topicId = CONTROLLER_TOPIC_BY_REGION[reg] || null;
+      const tKey = String(topicId || "main");
       const ctrlNames = ctrls.map((c) => c.name).filter(Boolean).join(", ") || reg || "Regional Controller";
+      if (!topicBuckets.has(tKey)) {
+        topicBuckets.set(tKey, { topicId, ctrlNames, totalMissing: 0, blocks: [] });
+      }
+      const b = topicBuckets.get(tKey);
+      b.totalMissing += missing.length;
+      b.blocks.push(topicLines.join("\n"));
+    }
+  }
+
+  // 1. Save ALL missing alerts to D1 in batches first (0 fetch subrequests)
+  for (let i = 0; i < insertStmts.length; i += 50) {
+    await db.batch(insertStmts.slice(i, i + 50)).catch(() => {});
+  }
+
+  // 2. Send 1 combined summary per Controller Topic (max ~5 subrequests)
+  let subreqBudget = 46;
+  if (sendControllerCopy) {
+    for (const bucket of topicBuckets.values()) {
+      if (subreqBudget <= 0) break;
       let summary =
-        `⚠️ <b>Missing report · ${escHtml(g.group_name || String(g.group_id))}</b>\n` +
-        `Controller: ${escHtml(ctrlNames)}\n` +
+        `⚠️ <b>Missing report · ${escHtml(bucket.ctrlNames)}</b>\n` +
         `Window: ${win24}\n` +
-        `Missing: <b>${missing.length}</b>\n`;
-      for (const u of missing) {
-        const line = `\n• ${escHtml(u.Name || "")} · <code>${u.telegram_user_id}</code>`;
-        if (summary.length + line.length > 3900) {
-          summary += "\nMore members omitted from this message.";
+        `Total Missing: <b>${bucket.totalMissing}</b> (${bucket.blocks.length} groups)\n`;
+      for (const blk of bucket.blocks) {
+        if (summary.length + blk.length + 2 > 3900) {
+          summary += "\n…More groups omitted from this message.";
           break;
         }
-        summary += line;
+        summary += `\n${blk}`;
       }
       const topicPayload = {
         chat_id: controllerGroupId,
@@ -1020,10 +1040,21 @@ export async function handleCronScheduled(db, env) {
         disable_web_page_preview: true,
         text: summary,
       };
-      if (CONTROLLER_TOPIC_BY_REGION[reg]) {
-        topicPayload.message_thread_id = CONTROLLER_TOPIC_BY_REGION[reg];
-      }
-      await tgCall(env, "sendMessage", topicPayload);
+      if (bucket.topicId) topicPayload.message_thread_id = bucket.topicId;
+      await tgCall(env, "sendMessage", topicPayload).catch(() => {});
+      subreqBudget -= 1;
     }
+  }
+
+  // 3. Send group alerts within remaining subrequest budget (stays strictly < 50 total)
+  for (const gm of groupMessages) {
+    if (subreqBudget <= 0) break;
+    await tgCall(env, "sendMessage", {
+      chat_id: gm.chat_id,
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+      text: gm.text,
+    }).catch(() => {});
+    subreqBudget -= 1;
   }
 }
