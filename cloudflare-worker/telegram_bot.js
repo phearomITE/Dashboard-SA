@@ -823,12 +823,22 @@ export async function handleCronScheduled(db, env) {
     await runHermesD1Guard(db, env, usage);
   }
 
-  // 2. 20-minute missing-report check (only at :00, :20, :40 on Mon-Fri non-holidays)
-  if (!isWeekday || minute % 20 !== 0) return;
+  // 2. Exact shift_config.py schedule (Mon-Fri non-holidays):
+  //    - 07:50 (07:00-07:50 first photo)
+  //    - 08:10..11:50 every 20 min (:10, :30, :50)
+  //    - 13:20..16:40 every 20 min (:00, :20, :40; 16:40 = last photo)
+  if (!isWeekday) return;
   const totalMins = hour * 60 + minute;
-  const inMorning = totalMins >= 8 * 60 + 20 && totalMins <= 11 * 60 + 40;
-  const inAfternoon = totalMins >= 13 * 60 + 20 && totalMins <= 16 * 60 + 20;
-  if (!inMorning && !inAfternoon) return;
+  const isFirstPhoto = totalMins === 7 * 60 + 50;
+  const inMorning = totalMins >= 8 * 60 + 10 && totalMins <= 11 * 60 + 50 && (totalMins - (7 * 60 + 50)) % 20 === 0;
+  const inAfternoon = totalMins >= 13 * 60 + 20 && totalMins <= 16 * 60 + 40 && minute % 20 === 0;
+  if (!isFirstPhoto && !inMorning && !inAfternoon) return;
+  const isLastPhoto = totalMins === 16 * 60 + 40;
+  const alertTitle = isFirstPhoto
+    ? "➡️🔴បងៗម៉េចបានអត់ទាន់ឃើញទម្លាក់រូបភាពលក់ដំបូងចឹងបងៗ🙏"
+    : isLastPhoto
+    ? "➡️🔴 បងៗមិនទាន់បានទម្លាក់រូបភាពលក់ចុងក្រោយ"
+    : "➡️🔴 បងៗមិនទាន់បានទម្លាក់រូបភាពលក់";
 
   const [prefs, hol] = await Promise.all([
     db.prepare(`SELECT * FROM monitoring_preferences WHERE id = 1`).first(),
@@ -840,7 +850,9 @@ export async function handleCronScheduled(db, env) {
   if (prefs?.bot_paused_until && prefs.bot_paused_until > nowIso) return;
 
   const winEndDt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hour, minute, 0));
-  const winStartDt = new Date(winEndDt.getTime() - 20 * 60 * 1000);
+  const winStartDt = isFirstPhoto
+    ? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 7, 0, 0))
+    : new Date(winEndDt.getTime() - 20 * 60 * 1000);
   const graceStart = formatLocalISO(new Date(winStartDt.getTime() - 5 * 60 * 1000));
   const graceEnd = formatLocalISO(winEndDt);
   const winStartIso = formatLocalISO(winStartDt);
@@ -946,7 +958,7 @@ export async function handleCronScheduled(db, env) {
         : `Controller: ${escHtml(reg || "Regional Controller")}`;
 
     const lines = [
-      `➡️🔴 បងៗមិនទាន់បានទម្លាក់រូបភាពលក់`,
+      alertTitle,
       ``,
       `Date: ${dateDMY}`,
       `Group: ${escHtml(g.group_name)}`,
