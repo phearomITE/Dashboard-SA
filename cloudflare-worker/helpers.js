@@ -178,6 +178,20 @@ export function groupCodeFromName(name) {
   return "";
 }
 
+export function isControlGroup(groupId, groupName, controllerAlertGroupId = -1004464440125) {
+  const gid = Number(groupId || 0);
+  if (gid && gid === Number(controllerAlertGroupId || -1004464440125)) return true;
+  return /^sa[\s_-]*controll?$/i.test(String(groupName || "").trim());
+}
+
+export function canonicalDashboardGroupName(name) {
+  const raw = String(name || "").trim();
+  if (/^R3\s*-\s*Specialist\s*Retail\s*\(\s*KSM1\s*\)$/i.test(raw)) {
+    return "R3-SA-KSM1(kompong som)";
+  }
+  return raw;
+}
+
 export function positionBucket(position) {
   const p = String(position || "").trim().toLowerCase();
   if (p.includes("commando")) return "commando";

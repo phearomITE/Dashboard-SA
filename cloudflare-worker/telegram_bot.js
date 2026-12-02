@@ -7,6 +7,7 @@ import {
   formatLocalISO,
   groupCodeFromName,
   haversineKm,
+  isControlGroup,
   localNowDate,
   localTodayStr,
   looksLikeSaleForm,
@@ -98,7 +99,7 @@ async function ensureGroupAndUser(db, env, chat, sender, nowIso) {
     return { saUserId: cached.saUserId, region: cached.region || regionFromGroup(gname), dealer: cached.dealer || "" };
   }
 
-  if (MEM_SEEN_GROUP.get(gid) !== gname) {
+  if (!isControlGroup(gid, gname) && MEM_SEEN_GROUP.get(gid) !== gname) {
     await db
       .prepare(
         `INSERT INTO telegram_groups (group_id, group_name, is_active, created_at, updated_at)
@@ -936,6 +937,7 @@ export async function handleCronScheduled(db, env) {
   const topicBuckets = new Map(); // topicKey -> { topicId, ctrlNames, blocks: [] }
 
   for (const g of groupsRes.results || []) {
+    if (isControlGroup(g.group_id, g.group_name, controllerGroupId)) continue;
     const members = usersByGroup.get(g.group_id) || [];
     const missing = members.filter((u) => {
       const k = `${g.group_id}|${u.telegram_user_id}`;

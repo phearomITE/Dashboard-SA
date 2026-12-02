@@ -5,7 +5,9 @@ import {
   CONTROLLERS_BY_REGION,
   addDaysStr,
   buildExcelXml,
+  canonicalDashboardGroupName,
   formatLocalISO,
+  isControlGroup,
   jsonResponse,
   localNowDate,
   localTodayStr,
@@ -189,13 +191,31 @@ export async function handleWorkspace(db) {
     },
     roster,
     controllers,
-    groups: groups.map((g) => ({
-      id: String(g.group_id),
-      name: g.group_name || String(g.group_id),
-      region: regionFromGroup(g.group_name),
-      enabled: Boolean(g.is_active),
-      members: groupMemberCounts.get(String(g.group_id)) || 0,
-    })),
+    groups: (() => {
+      const ctrlGid = prefs.controller_alert_group_id || -1004464440125;
+      const merged = new Map();
+      for (const g of groups) {
+        if (isControlGroup(g.group_id, g.group_name, ctrlGid)) continue;
+        const canonName = canonicalDashboardGroupName(g.group_name || String(g.group_id));
+        const key = normalizeGroupName(canonName);
+        const mems = groupMemberCounts.get(String(g.group_id)) || 0;
+        if (!merged.has(key)) {
+          merged.set(key, {
+            id: String(g.group_id),
+            name: canonName,
+            region: regionFromGroup(canonName),
+            enabled: Boolean(g.is_active),
+            members: mems,
+          });
+        } else {
+          const cur = merged.get(key);
+          cur.members += mems;
+          cur.enabled = cur.enabled || Boolean(g.is_active);
+          if (String(g.group_name || "").trim() === canonName) cur.id = String(g.group_id);
+        }
+      }
+      return [...merged.values()];
+    })(),
     products: (productsRes.results || []).map((p) => ({
       id: p.id,
       sku: p.sku,

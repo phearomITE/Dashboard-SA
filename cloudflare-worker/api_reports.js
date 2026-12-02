@@ -8,6 +8,7 @@ import {
   REPORT_DAILY_SKUS,
   addDaysStr,
   buildExcelXml,
+  canonicalDashboardGroupName,
   cleanNum,
   extractProductQuantities,
   extractPurchasedSkus,
@@ -722,7 +723,7 @@ export async function handleLiveMap(db, day, fromDate, toDate) {
       is_outlet: isOutlet,
       region: reg,
       dealer: dlr,
-      group: p.group_name || String(p.group_id || ""),
+      group: canonicalDashboardGroupName(p.group_name || String(p.group_id || "")),
       province: p.province || null,
       district: p.district || null,
       commune: p.commune || null,
@@ -1046,15 +1047,21 @@ export async function handleActivity(db, days = 7, kind = "all", page = 1, size 
 
 export async function handleMissingReport(db, fromDate, toDate) {
   const { startDay, endDay, startIso, endIso } = clampDateRange(fromDate, toDate);
-  const [alertsRes, rosterRes] = await db.batch([
+  const [alertsRes, rosterRes, visitsRes] = await db.batch([
     db.prepare(
       `SELECT id, telegram_user_id, group_id, group_name, name, username, region, dealer, position,
-              missed_at, window_start, window_end, reason_text, reason_submitted_at
+              missed_at, reason_text, voice_to_text
        FROM missing_sale_photo_alerts
        WHERE group_id < 0 AND missed_at >= ? AND missed_at < ?
        ORDER BY missed_at DESC, id DESC`
     ).bind(startIso, endIso),
     db.prepare(`SELECT telegram_user_id, employee_id, name, region, dealer, position, controller FROM sa_list WHERE is_deleted = 0 AND is_active = 1`),
+    db.prepare(
+      `SELECT telegram_user_id, group_id, MAX(group_name) AS group_name, MAX(name) AS name,
+              MAX(username) AS username, MAX(region) AS region, MAX(dealer) AS dealer, COUNT(*) AS visits
+       FROM pin_history WHERE group_id < 0 AND pinned_at >= ? AND pinned_at < ?
+       GROUP BY telegram_user_id, group_id`
+    ).bind(startIso, endIso),
   ]);
 
   const rosterByTid = new Map();
@@ -1062,7 +1069,7 @@ export async function handleMissingReport(db, fromDate, toDate) {
     if (r.telegram_user_id) rosterByTid.set(Number(r.telegram_user_id), r);
   }
   const byUser = new Map();
-  for (const a of alertsRes.results || []) {
+  function getRow(a) {
     const tid = Number(a.telegram_user_id || 0);
     const ri = rosterByTid.get(tid);
     const key = `${tid}|${a.group_id}`;
@@ -1078,27 +1085,38 @@ export async function handleMissingReport(db, fromDate, toDate) {
         dealer: a.dealer || ri?.dealer || "",
         position: a.position || ri?.position || "SA",
         controller: ri?.controller || "",
-        miss_count: 0,
+        total_visit: 0,
+        total_miss: 0,
         written_count: 0,
         unwritten_count: 0,
         reasons: [],
-        last_missed_at: a.missed_at,
+        last_missed_at: a.missed_at ?? null,
       });
     }
-    const item = byUser.get(key);
-    item.miss_count += 1;
-    if (a.reason_text && String(a.reason_text).trim()) {
+    return byUser.get(key);
+  }
+
+  for (const a of alertsRes.results || []) {
+    const item = getRow(a);
+    item.total_miss += 1;
+    const reason = String(a.reason_text || "").trim() || String(a.voice_to_text || "").trim();
+    if (reason) {
       item.written_count += 1;
-      item.reasons.push({ at: a.missed_at, text: a.reason_text, submitted_at: a.reason_submitted_at });
+      if (!item.reasons.includes(reason)) item.reasons.push(reason);
     } else {
       item.unwritten_count += 1;
     }
   }
-  const rows = [...byUser.values()].sort((a, b) => b.miss_count - a.miss_count || a.name.localeCompare(b.name));
+  for (const visit of visitsRes.results || []) {
+    getRow(visit).total_visit = Number(visit.visits);
+  }
+  const rows = [...byUser.values()]
+    .sort((a, b) => b.total_miss - a.total_miss || a.name.localeCompare(b.name))
+    .map(row => ({ ...row, miss_count: row.total_miss }));
   return {
     from_date: startDay,
     to_date: endDay,
-    total_missing: rows.reduce((s, r) => s + r.miss_count, 0),
+    total_missing: rows.reduce((s, r) => s + r.total_miss, 0),
     total_written: rows.reduce((s, r) => s + r.written_count, 0),
     total_unwritten: rows.reduce((s, r) => s + r.unwritten_count, 0),
     rows,
