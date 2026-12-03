@@ -380,6 +380,19 @@ export async function handleCrudMutation(request, url, db, env) {
 
   // Members (Master SA) CRUD + Leave
   if (path === "/api/members" && method === "POST") {
+    let gname = String(body.group || "").trim();
+    if (!gname && body.group_id) {
+      const grp = await db.prepare(`SELECT group_name FROM telegram_groups WHERE group_id = ?`).bind(Number(body.group_id)).first();
+      gname = grp?.group_name || String(body.group_id);
+    }
+    const tid = body.telegram_id ? Number(body.telegram_id) : null;
+    let saName = String(body.name || "").trim();
+    if (!saName && tid) {
+      const uRow = await db.prepare(`SELECT "Name" AS name FROM sa_users WHERE telegram_user_id = ? LIMIT 1`).bind(tid).first();
+      saName = uRow?.name || `SA ${tid}`;
+    }
+    const reg = String(body.region || regionFromGroup(gname) || "").toUpperCase();
+    const dlr = String(body.dealer || "").toUpperCase();
     await db
       .prepare(
         `INSERT INTO sa_list (employee_id, region, dealer, name, position, working_time, username, telegram_user_id, group_name, controller, source_type, is_deleted, is_active, created_at, updated_at)
@@ -387,14 +400,14 @@ export async function handleCrudMutation(request, url, db, env) {
       )
       .bind(
         body.employee_id || "",
-        String(body.region || "").toUpperCase(),
-        String(body.dealer || "").toUpperCase(),
-        body.name,
+        reg,
+        dlr,
+        saName || "Unnamed SA",
         body.position || "SA",
         body.shift || "7:00am-5:00pm",
         body.username || "",
-        body.telegram_id ? Number(body.telegram_id) : null,
-        body.group || "",
+        tid,
+        gname,
         body.controller || "",
         nowIso,
         nowIso
@@ -406,17 +419,52 @@ export async function handleCrudMutation(request, url, db, env) {
   const memLeave = path.match(/^\/api\/members\/(\d+)\/leave$/);
   if (memLeave && method === "PUT") {
     const id = Number(memLeave[1]);
-    const sa = await db.prepare(`SELECT telegram_user_id FROM sa_list WHERE id = ?`).bind(id).first();
+    const sa = await db
+      .prepare(`SELECT telegram_user_id, name, username, group_name, region, dealer, position, working_time FROM sa_list WHERE id = ?`)
+      .bind(id)
+      .first();
     if (!sa?.telegram_user_id) return jsonResponse({ detail: "SA has no Telegram ID bound." }, 422);
+    const tid = Number(sa.telegram_user_id);
     if (body.period === "off") {
-      await db.prepare(`UPDATE sa_users SET alert_pause_start = NULL, alert_paused_until = NULL, alert_pause_reason = NULL WHERE telegram_user_id = ?`).bind(sa.telegram_user_id).run();
+      await db.prepare(`UPDATE sa_users SET alert_pause_start = NULL, alert_paused_until = NULL, alert_pause_reason = NULL, updated_at = ? WHERE telegram_user_id = ?`).bind(nowIso, tid).run();
     } else {
       const startD = body.start_date || body.day || localTodayStr();
       const endD = body.end_date || body.day || startD;
       const reason = body.period === "morning" ? "AL_MORNING" : body.period === "afternoon" ? "AL_AFTERNOON" : body.period === "range" ? "AL_RANGE" : "AL_DAY";
       const sIso = body.period === "afternoon" ? `${startD}T13:00:00` : `${startD}T00:00:00`;
       const eIso = body.period === "morning" ? `${endD}T12:00:00` : `${endD}T23:59:59`;
-      await db.prepare(`UPDATE sa_users SET alert_pause_start = ?, alert_paused_until = ?, alert_pause_reason = ? WHERE telegram_user_id = ?`).bind(sIso, eIso, reason, sa.telegram_user_id).run();
+      const upd = await db
+        .prepare(`UPDATE sa_users SET alert_pause_start = ?, alert_paused_until = ?, alert_pause_reason = ?, updated_at = ? WHERE telegram_user_id = ?`)
+        .bind(sIso, eIso, reason, nowIso, tid)
+        .run();
+      if (!upd?.meta?.changes) {
+        const grp = sa.group_name
+          ? await db.prepare(`SELECT group_id, group_name FROM telegram_groups WHERE LOWER(TRIM(group_name)) = LOWER(TRIM(?)) LIMIT 1`).bind(sa.group_name).first()
+          : null;
+        await db
+          .prepare(
+            `INSERT INTO sa_users (telegram_user_id, group_id, group_name, "Name", "Username", official_name, region, dealer, position, working_time, is_from_list, source_type, alert_pause_start, alert_paused_until, alert_pause_reason, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'excel', ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            tid,
+            grp ? Number(grp.group_id) : 0,
+            grp?.group_name || sa.group_name || "",
+            sa.name || `SA ${tid}`,
+            sa.username || null,
+            sa.name || null,
+            sa.region || null,
+            sa.dealer || null,
+            sa.position || "SA",
+            sa.working_time || "7:00am-5:00pm",
+            sIso,
+            eIso,
+            reason,
+            nowIso,
+            nowIso
+          )
+          .run();
+      }
     }
     return jsonResponse({ ok: true });
   }
@@ -466,7 +514,57 @@ export async function handleCrudMutation(request, url, db, env) {
     }
   }
 
+  // Missing Report Edit / Delete
+  const missMatch = path.match(/^\/api\/missing-report\/(\d+)$/);
+  if (missMatch) {
+    const tid = Number(missMatch[1]);
+    const fromD = body.from_date || url.searchParams.get("from_date") || localTodayStr();
+    const toD = body.to_date || url.searchParams.get("to_date") || fromD;
+    const sIso = `${fromD}T00:00:00`;
+    const eIso = `${addDaysStr(toD, 1)}T00:00:00`;
+    if (method === "PUT") {
+      const reason = String(body.reason ?? "").trim();
+      await db
+        .prepare(
+          `UPDATE missing_sale_photo_alerts
+           SET name = COALESCE(NULLIF(?, ''), name),
+               region = COALESCE(NULLIF(?, ''), region),
+               dealer = COALESCE(NULLIF(?, ''), dealer),
+               reason_text = ?,
+               reason_submitted_at = CASE WHEN ? != '' THEN COALESCE(reason_submitted_at, ?) ELSE NULL END
+           WHERE telegram_user_id = ? AND missed_at >= ? AND missed_at < ?`
+        )
+        .bind(body.name || "", String(body.region || "").toUpperCase(), String(body.dealer || "").toUpperCase(), reason || null, reason, nowIso, tid, sIso, eIso)
+        .run();
+      return jsonResponse({ ok: true });
+    }
+    if (method === "DELETE") {
+      const mode = url.searchParams.get("mode") || "all";
+      if (mode === "reasons") {
+        await db
+          .prepare(`UPDATE missing_sale_photo_alerts SET reason_text = NULL, reason_submitted_at = NULL WHERE telegram_user_id = ? AND missed_at >= ? AND missed_at < ?`)
+          .bind(tid, sIso, eIso)
+          .run();
+      } else {
+        await db
+          .prepare(`DELETE FROM missing_sale_photo_alerts WHERE telegram_user_id = ? AND missed_at >= ? AND missed_at < ?`)
+          .bind(tid, sIso, eIso)
+          .run();
+      }
+      return jsonResponse({ ok: true });
+    }
+  }
+
   // Groups
+  const grpReg = path.match(/^\/api\/groups\/register\/(-\d+)$/);
+  if (grpReg && method === "POST") {
+    const gid = Number(grpReg[1]);
+    await db
+      .prepare(`INSERT INTO telegram_groups (group_id, group_name, is_active, created_at, updated_at) VALUES (?, ?, 1, ?, ?) ON CONFLICT(group_id) DO UPDATE SET is_active = 1, updated_at = excluded.updated_at`)
+      .bind(gid, String(body.name || gid), nowIso, nowIso)
+      .run();
+    return jsonResponse({ ok: true });
+  }
   const grpStatus = path.match(/^\/api\/groups\/(-\d+)\/status$/);
   if (grpStatus && method === "PUT") {
     await db.prepare(`UPDATE telegram_groups SET is_active = ?, updated_at = ? WHERE group_id = ?`).bind(body.enabled ? 1 : 0, nowIso, Number(grpStatus[1])).run();

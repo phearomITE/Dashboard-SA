@@ -52,9 +52,9 @@ function setLeave(row,period='day'){s.form={type:'leave',row,period}}
 </script>
 
 <template>
-  <section class="al-summary"><div class="panel"><strong>{{num(active)}}</strong><span>On annual leave now</span></div>
-    <div class="panel"><strong>{{num(scheduled)}}</strong><span>Scheduled leave</span></div>
-    <div class="panel"><strong>{{num(s.data.roster.length)}}</strong><span>SA in roster</span></div></section>
+  <section class="al-summary"><button type="button" class="panel" :style="{cursor:'pointer',textAlign:'left',borderColor:state==='active'?'var(--accent,#047857)':undefined}" @click="state=state==='active'?'all':'active'"><strong>{{num(active)}}</strong><span>On annual leave now ↗</span></button>
+    <button type="button" class="panel" :style="{cursor:'pointer',textAlign:'left',borderColor:state==='scheduled'?'var(--accent,#047857)':undefined}" @click="state=state==='scheduled'?'all':'scheduled'"><strong>{{num(scheduled)}}</strong><span>Scheduled leave ↗</span></button>
+    <button type="button" class="panel" :style="{cursor:'pointer',textAlign:'left',borderColor:state==='all'?'var(--accent,#047857)':undefined}" @click="state='all'"><strong>{{num(s.data.roster.length)}}</strong><span>SA in roster</span></button></section>
   <section class="panel records al-records">
     <div class="record-tools"><label class="search-box"><Search :size="16"/><input v-model="query" aria-label="Search SA for annual leave" placeholder="Search SA or Telegram ID…"></label>
       <label class="al-date-filter"><span>From Date</span><input type="date" v-model="fromDate" :max="toDate||undefined" class="control"></label>
