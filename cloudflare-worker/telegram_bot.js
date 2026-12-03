@@ -48,37 +48,52 @@ function capMap(m, max = 3000) {
   if (m.size > max) m.clear();
 }
 
+let MEM_KH_CENTROIDS = null;
+
 async function resolveGeoFromD1(db, env, lat, lon) {
-  const geoKey = `${lat.toFixed(2)}:${lon.toFixed(2)}`;
+  const geoKey = `${lat.toFixed(3)}:${lon.toFixed(3)}`;
   const cached = MEM_GEO.get(geoKey);
   if (cached) return cached;
-  // Uses idx_pin_lat_lon (lat, lon) bounding box; avoids full-table fallback scans that burn D1 Rows Read
+
+  // 1. Exact nearest Cambodia commune centroid from KV _kh_centroids.json (1,633 communes, 0 D1 reads!)
+  if (!MEM_KH_CENTROIDS && env?.ASSETS_KV) {
+    const loaded = await env.ASSETS_KV.get("_kh_centroids.json", "json").catch(() => null);
+    if (Array.isArray(loaded) && loaded.length > 100) MEM_KH_CENTROIDS = loaded;
+  }
+  if (MEM_KH_CENTROIDS) {
+    let best = null;
+    let bestD2 = Infinity;
+    for (let i = 0; i < MEM_KH_CENTROIDS.length; i++) {
+      const r = MEM_KH_CENTROIDS[i];
+      const dLat = r[0] - lat;
+      const dLon = r[1] - lon;
+      const d2 = dLat * dLat + dLon * dLon;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = r;
+      }
+    }
+    if (best && bestD2 < 1.0) {
+      const out = [best[2] || "", best[3] || "", best[4] || ""];
+      capMap(MEM_GEO, 2000);
+      MEM_GEO.set(geoKey, out);
+      return out;
+    }
+  }
+
+  // 2. Tight nearest-neighbor D1 fallback only if KV centroids unavailable
   const row = await db
     .prepare(
       `SELECT province, district, commune FROM pin_history
        WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
          AND province IS NOT NULL AND province != ''
+       ORDER BY ((lat - ?) * (lat - ?) + (lon - ?) * (lon - ?)) ASC
        LIMIT 1`
     )
-    .bind(lat - 0.05, lat + 0.05, lon - 0.05, lon + 0.05)
+    .bind(lat - 0.05, lat + 0.05, lon - 0.05, lon + 0.05, lat, lat, lon, lon)
     .first();
+  const out = row ? [row.province || "", row.district || "", row.commune || ""] : ["", "", ""];
   if (row) {
-    const out = [row.province || "", row.district || "", row.commune || ""];
-    capMap(MEM_GEO, 2000);
-    MEM_GEO.set(geoKey, out);
-    return out;
-  }
-  const wider = await db
-    .prepare(
-      `SELECT province, district, commune FROM pin_history
-       WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
-         AND province IS NOT NULL AND province != ''
-       LIMIT 1`
-    )
-    .bind(lat - 0.2, lat + 0.2, lon - 0.2, lon + 0.2)
-    .first();
-  const out = wider ? [wider.province || "", wider.district || "", wider.commune || ""] : ["", "", ""];
-  if (wider) {
     capMap(MEM_GEO, 2000);
     MEM_GEO.set(geoKey, out);
   }
