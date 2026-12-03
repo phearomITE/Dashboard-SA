@@ -457,7 +457,11 @@ export async function handleCrudMutation(request, url, db, env) {
       return jsonResponse({ ok: true });
     }
     if (method === "DELETE") {
+      const row = await db.prepare(`SELECT telegram_user_id FROM sa_list WHERE id = ?`).bind(id).first();
       await db.prepare(`UPDATE sa_list SET is_deleted = 1, is_active = 0, updated_at = ? WHERE id = ?`).bind(nowIso, id).run();
+      if (row?.telegram_user_id) {
+        await db.prepare(`UPDATE sa_users SET is_from_list = 0, updated_at = ? WHERE telegram_user_id = ?`).bind(nowIso, Number(row.telegram_user_id)).run();
+      }
       return jsonResponse({ ok: true });
     }
   }

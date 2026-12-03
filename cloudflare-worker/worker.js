@@ -368,7 +368,20 @@ export default {
 
       if (path.startsWith("/api/")) {
         const crudResp = await handleCrudMutation(request, url, db, env);
-        if (crudResp) return crudResp;
+        if (crudResp) {
+          if (method !== "GET" && method !== "HEAD" && crudResp.ok) {
+            MEM_API_CACHE.clear();
+            if (env.ASSETS_KV) {
+              const origin = url.origin;
+              await Promise.all([
+                env.ASSETS_KV.delete(`_api:${origin}/api/workspace`).catch(() => {}),
+                env.ASSETS_KV.delete(`_api:${origin}/api/live-map`).catch(() => {}),
+                env.ASSETS_KV.delete(`_api:${origin}/api/missing-report`).catch(() => {}),
+              ]);
+            }
+          }
+          return crudResp;
+        }
         return jsonResponse({ detail: `Endpoint not found: ${method} ${path}` }, 404);
       }
 
