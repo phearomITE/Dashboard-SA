@@ -17,6 +17,7 @@ import {
   haversineKm,
   localNowDate,
   localTodayStr,
+  normalizeDealerCode,
   normalizeSalesType,
   positionBucket,
   regionFromGroup,
@@ -591,7 +592,7 @@ export async function handleReportDailyProducts(db, fromDate, toDate) {
     now: formatLocalISO(now),
     from_date: startDay,
     to_date: endDay,
-    total_communes_cambodia: 1651,
+    total_communes_cambodia: 1652,
     products: PERFORMANCE_PRODUCTS,
     count_outlets: countOutlets,
     count_outlets_total: countOutletsTotal,
@@ -693,7 +694,7 @@ export async function handleLiveMap(db, day, fromDate, toDate) {
     const ri = rosterByTid.get(tid);
     const code = groupCodeFromName(p.group_name);
     const reg = String(p.region || ri?.region || regionFromGroup(p.group_name) || (code ? code.split("-")[0] : "")).toUpperCase();
-    const dlr = String(p.dealer || ri?.dealer || (code && code.includes("-") ? code.split("-")[1] : "")).toUpperCase();
+    const dlr = normalizeDealerCode(p.dealer || ri?.dealer || (code && code.includes("-") ? code.split("-")[1] : ""), p.group_name);
     const lat = Number(p.lat);
     const lon = Number(p.lon);
     const dayKey = `${uid}|${String(p.at || "").slice(0, 10)}`;
@@ -1108,7 +1109,7 @@ export async function handleMissingReport(db, fromDate, toDate) {
         group_id: String(a.group_id || ""),
         group: a.group_name || "",
         region: a.region || ri?.region || regionFromGroup(a.group_name),
-        dealer: a.dealer || ri?.dealer || "",
+        dealer: normalizeDealerCode(a.dealer || ri?.dealer || "", a.group_name),
         position: a.position || ri?.position || "SA",
         controller: ri?.controller || "",
         total_visit: 0,

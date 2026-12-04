@@ -337,7 +337,7 @@ function template(){
       <div class="cov-card"><strong>{{num(missSaCount)}} <small>/ {{num(rosterPool.length)}}</small></strong><span>Total SA Miss Report</span></div>
       <div class="cov-card"><strong>{{coverage.provinces}} <small>/ 25</small></strong><span>Provinces</span></div>
       <div class="cov-card"><strong>{{coverage.districts}} <small>/ 210</small></strong><span>Districts</span></div>
-      <div class="cov-card"><strong>{{coverage.communes}} <small>/ 1651</small></strong><span>Communes</span></div>
+      <div class="cov-card"><strong>{{coverage.communes}} <small>/ 1652</small></strong><span>Communes</span></div>
     </div>
     <div v-if="error" class="error-banner" role="alert">{{error}} <button @click="load()">Retry</button></div>
     <section class="map-board panel">

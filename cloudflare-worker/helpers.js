@@ -184,10 +184,40 @@ export function isControlGroup(groupId, groupName, controllerAlertGroupId = -100
   return /^sa[\s_-]*controll?$/i.test(String(groupName || "").trim());
 }
 
+export const OFFICIAL_DEALER_SET = new Set(REPORT_DAILY_DEALERS.map(([, d]) => d));
+
+const DEALER_ALIASES = {
+  "KPT2&KEP": "KPT2",
+  "KPT2& KEP": "KPT2",
+  "KPT2/KEP": "KPT2",
+  "KSP7": "KPS7",
+};
+
+export function normalizeDealerCode(dealer, groupName = "") {
+  const raw = String(dealer || "").trim().toUpperCase();
+  const compact = raw.replace(/\s+/g, "");
+  if (DEALER_ALIASES[raw]) return DEALER_ALIASES[raw];
+  if (DEALER_ALIASES[compact]) return DEALER_ALIASES[compact];
+  if (OFFICIAL_DEALER_SET.has(raw)) return raw;
+  const code = groupCodeFromName(groupName);
+  const fromGrp = code && code.includes("-") ? code.split("-")[1] : "";
+  if (DEALER_ALIASES[fromGrp]) return DEALER_ALIASES[fromGrp];
+  if (OFFICIAL_DEALER_SET.has(fromGrp)) return fromGrp;
+  const m = raw.match(/\b([A-Z]{2,4}\d)\b/);
+  if (m && OFFICIAL_DEALER_SET.has(m[1])) return m[1];
+  return "";
+}
+
 export function canonicalDashboardGroupName(name) {
   const raw = String(name || "").trim();
   if (/^R3\s*-\s*Specialist\s*Retail\s*\(\s*KSM1\s*\)$/i.test(raw)) {
     return "R3-SA-KSM1(kompong som)";
+  }
+  if (/^R3\s*-\s*COMMANDO\s*-\s*\(\s*KTR4\s*\)/i.test(raw)) {
+    return "R3-SA-KTR4(kompong trach)";
+  }
+  if (/^R3\s*-\s*KPT2\s*Sale\s*Commando/i.test(raw)) {
+    return "R3-SA-KPT2(Kampot)";
   }
   return raw;
 }

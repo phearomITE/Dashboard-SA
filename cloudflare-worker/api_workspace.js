@@ -11,6 +11,7 @@ import {
   jsonResponse,
   localNowDate,
   localTodayStr,
+  normalizeDealerCode,
   normalizeGroupName,
   regionFromGroup,
 } from "./helpers.js";
@@ -100,7 +101,7 @@ export async function handleWorkspace(db) {
       group: row.group_name,
       group_id: gidStr,
       region: row.region,
-      dealer: row.dealer,
+      dealer: normalizeDealerCode(row.dealer, row.group_name),
       controller,
       position: row.position,
       shift: row.working_time,
