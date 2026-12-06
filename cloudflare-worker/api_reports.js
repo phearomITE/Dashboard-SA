@@ -97,14 +97,11 @@ export async function handleReportDaily(db, fromDate, toDate) {
     }
   }
 
-  const ensureDealer = (reg, dlr) => {
-    if (!regionBuckets[reg] || !dlr) return null;
-    const k = `${reg}|${dlr}`;
-    if (!dealerBuckets[k]) {
-      dealerKeys.push([reg, dlr]);
-      dealerBuckets[k] = emptyBucket(reg, dlr);
-    }
-    return k;
+  const ensureDealer = (reg, dlr, groupName = "") => {
+    const norm = normalizeDealerCode(dlr, groupName);
+    if (!regionBuckets[reg] || !norm) return null;
+    const k = `${reg}|${norm}`;
+    return dealerBuckets[k] ? k : null;
   };
 
   const rosterScopeByTid = new Map();
@@ -488,13 +485,20 @@ export async function handleReportDailyProducts(db, fromDate, toDate) {
   }
 
   const pinsByUserDay = new Map();
+  const pinVisitsByScope = new Map();
   for (const p of pinsRes.results || []) {
     const tid = Number(p.telegram_user_id || 0);
     const ts = String(p.ts || "");
     if (tid > 0 && ts) {
-      const k = `${tid}|${ts.slice(0, 10)}`;
+      const dayIso = ts.slice(0, 10);
+      const prov = String(p.province || "").trim();
+      const dist = String(p.district || "").trim();
+      const comm = String(p.commune || "").trim();
+      const k = `${tid}|${dayIso}`;
       if (!pinsByUserDay.has(k)) pinsByUserDay.set(k, []);
-      pinsByUserDay.get(k).push([Date.parse(ts + "Z") || 0, String(p.province || "").trim(), String(p.district || "").trim(), String(p.commune || "").trim()]);
+      pinsByUserDay.get(k).push([Date.parse(ts + "Z") || 0, prov, dist, comm]);
+      const sk = `${tid}|${dayIso}|${dist}|${comm}`;
+      pinVisitsByScope.set(sk, (pinVisitsByScope.get(sk) || 0) + 1);
     }
   }
 
@@ -537,7 +541,7 @@ export async function handleReportDailyProducts(db, fromDate, toDate) {
     const ri = rosterByTid.get(tid) || {};
     const code = groupCodeFromName(rep.group_name);
     const reg = String(ri.region || regionFromGroup(rep.group_name) || (code ? code.split("-")[0] : "")).trim().toUpperCase();
-    const dlr = String(ri.dealer || details.dealer || (code && code.includes("-") ? code.split("-")[1] : "")).trim().toUpperCase();
+    const dlr = normalizeDealerCode(ri.dealer || details.dealer || (code && code.includes("-") ? code.split("-")[1] : ""), rep.group_name);
     const saName = ri.name || String(rep.name || "").trim() || String(tid);
     const saId = ri.employee_id || String(details.id || "").trim();
     const salesType = normalizeSalesType(details["outlet type"]);
@@ -557,12 +561,14 @@ export async function handleReportDailyProducts(db, fromDate, toDate) {
         province: prov,
         district: dist,
         commune: comm,
+        outlets_visit: pinVisitsByScope.get(`${tid}|${dayIso}|${dist}|${comm}`) || 0,
         purchase_outlet: 0,
         products: Object.fromEntries(PERFORMANCE_PRODUCTS.map((p) => [p, 0])),
         total: 0,
       };
       outletBuckets.set(oKey, ob);
     }
+    if (!ob.outlets_visit) ob.outlets_visit = 1;
     ob.purchase_outlet += purchaseOutlet;
     for (const [pName, q] of entries) ob.products[pName] += q;
     ob.total += totalCartons;
@@ -577,12 +583,14 @@ export async function handleReportDailyProducts(db, fromDate, toDate) {
   );
   countOutlets.forEach((row, idx) => {
     row.no = idx + 1;
+    row.outlets_visit = Number(row.outlets_visit || 0);
     row.purchase_outlet = cleanNum(row.purchase_outlet);
     row.total = cleanNum(row.total);
     for (const p of PERFORMANCE_PRODUCTS) row.products[p] = cleanNum(row.products[p]);
   });
 
   const countOutletsTotal = {
+    outlets_visit: countOutlets.reduce((s, r) => s + Number(r.outlets_visit || 0), 0),
     purchase_outlet: cleanNum(countOutlets.reduce((s, r) => s + Number(r.purchase_outlet || 0), 0)),
     products: Object.fromEntries(PERFORMANCE_PRODUCTS.map((p) => [p, cleanNum(countOutlets.reduce((s, r) => s + Number(r.products[p] || 0), 0))])),
     total: cleanNum(countOutlets.reduce((s, r) => s + Number(r.total || 0), 0)),
