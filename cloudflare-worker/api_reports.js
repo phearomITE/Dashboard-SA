@@ -87,16 +87,6 @@ export async function handleReportDaily(db, fromDate, toDate) {
   const dealerBuckets = {};
   for (const [r, d] of dealerKeys) dealerBuckets[`${r}|${d}`] = emptyBucket(r, d);
 
-  for (const d of dealerLocRes.results || []) {
-    const reg = String(d.region || "").trim().toUpperCase();
-    const dlr = String(d.dealer || "").trim().toUpperCase();
-    const k = `${reg}|${dlr}`;
-    if (regionBuckets[reg] && dlr && !dealerBuckets[k]) {
-      dealerKeys.push([reg, dlr]);
-      dealerBuckets[k] = emptyBucket(reg, dlr);
-    }
-  }
-
   const ensureDealer = (reg, dlr, groupName = "") => {
     const norm = normalizeDealerCode(dlr, groupName);
     if (!regionBuckets[reg] || !norm) return null;
