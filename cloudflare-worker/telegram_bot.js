@@ -460,17 +460,135 @@ async function handleCommand(db, env, msg, cmd, argsText) {
   }
   if (cmd === "al") {
     const today = localTodayStr(now);
-    const arg = argsText.toLowerCase();
-    const targetTid = msg.reply_to_message?.from?.id ? Number(msg.reply_to_message.from.id) : senderId;
-    if (arg === "off" || arg === "cancel") {
-      await db.prepare(`UPDATE sa_users SET alert_pause_start = NULL, alert_paused_until = NULL, alert_pause_reason = NULL WHERE telegram_user_id = ?`).bind(targetTid).run();
-      return reply(`✅ Annual Leave cancelled for user <code>${targetTid}</code>.`);
+    const rawArg = String(argsText || "").trim();
+    const tokens = rawArg ? rawArg.split(/\s+/) : [];
+    let isOff = false;
+    let period = "day";
+    let targetDate = today;
+    const nameParts = [];
+    for (const tok of tokens) {
+      const low = tok.toLowerCase();
+      if (low === "off" || low === "cancel") {
+        isOff = true;
+      } else if (low === "morning" || low === "am") {
+        period = "morning";
+      } else if (low === "afternoon" || low === "pm") {
+        period = "afternoon";
+      } else if (/^\d{4}-\d{2}-\d{2}$/.test(tok)) {
+        targetDate = tok;
+      } else if (/^\d{2}\/\d{2}\/\d{4}$/.test(tok)) {
+        const [dd, mm, yyyy] = tok.split("/");
+        targetDate = `${yyyy}-${mm}-${dd}`;
+      } else {
+        nameParts.push(tok);
+      }
     }
-    const sIso = arg.includes("afternoon") ? `${today}T13:00:00` : `${today}T00:00:00`;
-    const eIso = arg.includes("morning") ? `${today}T12:00:00` : `${today}T23:59:59`;
-    const reason = arg.includes("morning") ? "AL_MORNING" : arg.includes("afternoon") ? "AL_AFTERNOON" : "AL_DAY";
-    await db.prepare(`UPDATE sa_users SET alert_pause_start = ?, alert_paused_until = ?, alert_pause_reason = ? WHERE telegram_user_id = ?`).bind(sIso, eIso, reason, targetTid).run();
-    return reply(`✅ Annual Leave (<b>${reason}</b>) set for user <code>${targetTid}</code> on <b>${today}</b>.`);
+    const targetQuery = nameParts.join(" ").trim();
+    let targetSa = null;
+    let targetTid = 0;
+
+    if (msg.reply_to_message?.from?.id && !msg.reply_to_message.from.is_bot && !targetQuery) {
+      targetTid = Number(msg.reply_to_message.from.id);
+      targetSa = await db.prepare(`SELECT * FROM sa_list WHERE is_deleted = 0 AND telegram_user_id = ? LIMIT 1`).bind(targetTid).first();
+    } else if (targetQuery) {
+      const cleanUname = targetQuery.replace(/^@/, "").trim().toLowerCase();
+      if (/^\d{5,}$/.test(targetQuery)) {
+        targetSa = await db
+          .prepare(`SELECT * FROM sa_list WHERE is_deleted = 0 AND (telegram_user_id = ? OR employee_id = ?) LIMIT 1`)
+          .bind(Number(targetQuery), targetQuery)
+          .first();
+        targetTid = Number(targetSa?.telegram_user_id || targetQuery);
+      } else if (targetQuery.startsWith("@")) {
+        targetSa = await db
+          .prepare(`SELECT * FROM sa_list WHERE is_deleted = 0 AND LOWER(REPLACE(COALESCE(username,''), '@', '')) = ? LIMIT 1`)
+          .bind(cleanUname)
+          .first();
+        if (!targetSa) {
+          const su = await db
+            .prepare(`SELECT telegram_user_id, "Name" AS name FROM sa_users WHERE LOWER(REPLACE(COALESCE("Username",''), '@', '')) = ? LIMIT 1`)
+            .bind(cleanUname)
+            .first();
+          if (su) targetTid = Number(su.telegram_user_id);
+        } else {
+          targetTid = Number(targetSa.telegram_user_id || 0);
+        }
+      } else {
+        const gTitle = String(msg.chat?.title || "").trim().toLowerCase();
+        const matches = await db
+          .prepare(`SELECT * FROM sa_list WHERE is_deleted = 0 AND is_active = 1 AND LOWER(name) LIKE ? LIMIT 10`)
+          .bind(`%${targetQuery.toLowerCase()}%`)
+          .all();
+        const list = matches?.results || [];
+        targetSa =
+          list.find((r) => String(r.name || "").trim().toLowerCase() === targetQuery.toLowerCase()) ||
+          (gTitle ? list.find((r) => String(r.group_name || "").trim().toLowerCase() === gTitle) : null) ||
+          list[0] ||
+          null;
+        if (!targetSa) {
+          const su = await db
+            .prepare(`SELECT telegram_user_id, "Name" AS name FROM sa_users WHERE group_id = ? AND LOWER("Name") LIKE ? LIMIT 1`)
+            .bind(chatId, `%${targetQuery.toLowerCase()}%`)
+            .first();
+          if (su) {
+            targetTid = Number(su.telegram_user_id);
+            targetSa = { name: su.name, telegram_user_id: targetTid };
+          }
+        } else {
+          targetTid = Number(targetSa.telegram_user_id || 0);
+        }
+      }
+      if (!targetTid) {
+        return reply(`⚠️ រកមិនឃើញ SA <b>${targetQuery.replace(/[<>&]/g, " ")}</b> ក្នុង Master SA ទេ (SA not found).`);
+      }
+    } else {
+      targetTid = senderId;
+      targetSa = await db.prepare(`SELECT * FROM sa_list WHERE is_deleted = 0 AND telegram_user_id = ? LIMIT 1`).bind(targetTid).first();
+    }
+
+    const displayName = String(targetSa?.name || targetTid).replace(/[<>&]/g, " ");
+    if (isOff) {
+      await db.prepare(`UPDATE sa_users SET alert_pause_start = NULL, alert_paused_until = NULL, alert_pause_reason = NULL, updated_at = ? WHERE telegram_user_id = ?`).bind(nowIso, targetTid).run();
+      if (env?.ASSETS_KV) {
+        await env.ASSETS_KV.delete("_api:https://dashboard-sa.dashboard-sa-kh.workers.dev/api/workspace").catch(() => {});
+      }
+      return reply(`✅ Annual Leave cancelled for <b>${displayName}</b> (<code>${targetTid}</code>).`);
+    }
+    const sIso = period === "afternoon" ? `${targetDate}T13:00:00` : `${targetDate}T00:00:00`;
+    const eIso = period === "morning" ? `${targetDate}T12:00:00` : `${targetDate}T23:59:59`;
+    const reason = period === "morning" ? "AL_MORNING" : period === "afternoon" ? "AL_AFTERNOON" : "AL_DAY";
+    const upd = await db
+      .prepare(`UPDATE sa_users SET alert_pause_start = ?, alert_paused_until = ?, alert_pause_reason = ?, updated_at = ? WHERE telegram_user_id = ?`)
+      .bind(sIso, eIso, reason, nowIso, targetTid)
+      .run();
+    if (!upd?.meta?.changes) {
+      await db
+        .prepare(
+          `INSERT INTO sa_users (telegram_user_id, group_id, group_name, "Name", "Username", official_name, region, dealer, position, working_time, is_from_list, source_type, alert_pause_start, alert_paused_until, alert_pause_reason, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'excel', ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          targetTid,
+          chatId < 0 ? chatId : 0,
+          targetSa?.group_name || String(msg.chat?.title || ""),
+          targetSa?.name || `SA ${targetTid}`,
+          targetSa?.username || null,
+          targetSa?.name || null,
+          targetSa?.region || null,
+          targetSa?.dealer || null,
+          targetSa?.position || "SA",
+          targetSa?.working_time || "7:00am-5:00pm",
+          sIso,
+          eIso,
+          reason,
+          nowIso,
+          nowIso
+        )
+        .run();
+    }
+    if (env?.ASSETS_KV) {
+      await env.ASSETS_KV.delete("_api:https://dashboard-sa.dashboard-sa-kh.workers.dev/api/workspace").catch(() => {});
+    }
+    return reply(`✅ Annual Leave (<b>${reason}</b>) set for <b>${displayName}</b> (<code>${targetTid}</code>) on <b>${targetDate}</b>.`);
   }
   if (cmd === "status") {
     const today = localTodayStr(now);
