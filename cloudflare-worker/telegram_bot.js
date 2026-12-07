@@ -11,6 +11,7 @@ import {
   localNowDate,
   localTodayStr,
   looksLikeSaleForm,
+  normalizeDealerCode,
   pad2,
   regionFromGroup,
   reportDetails,
@@ -1033,7 +1034,7 @@ export async function handleCronScheduled(db, env) {
   const winEndIso = formatLocalISO(winEndDt);
 
   const todayStart = `${today}T00:00:00`;
-  const [groupsRes, usersRes, pinsRes, repsRes, ctrlRes, missCntRes, rosterWtRes] = await db.batch([
+  const [groupsRes, usersRes, pinsRes, repsRes, ctrlRes, missCntRes, rosterWtRes, grpCtrlRes] = await db.batch([
     db.prepare(`SELECT group_id, group_name FROM telegram_groups WHERE is_active = 1 AND group_id < 0`),
     db.prepare(
       `SELECT * FROM sa_users
@@ -1046,6 +1047,7 @@ export async function handleCronScheduled(db, env) {
     db.prepare(`SELECT region, name, username, user_id FROM regional_controllers`),
     db.prepare(`SELECT group_id, telegram_user_id, COUNT(*) AS c FROM missing_sale_photo_alerts WHERE missed_at >= ? GROUP BY group_id, telegram_user_id`).bind(todayStart),
     db.prepare(`SELECT telegram_user_id, working_time FROM sa_list WHERE is_deleted = 0 AND is_active = 1 AND telegram_user_id IS NOT NULL`),
+    db.prepare(`SELECT group_code, name, username, user_id FROM controller_group_assignments`),
   ]);
 
   const pinLastMap = new Map((pinsRes.results || []).map((r) => [`${r.group_id}|${r.telegram_user_id}`, String(r.last_at || "")]));
@@ -1057,10 +1059,7 @@ export async function handleCronScheduled(db, env) {
       { name: "Sum Voleak (R1)", username: "im_voleak", user_id: 655365866 },
     ],
     R2: [{ name: "Rathchantha Nøp (R2)", username: "Rathchantha_Np", user_id: 1488407142 }],
-    R3: [
-      { name: "Sovannry On CE(R1)", username: "OnSovannry", user_id: 827319746 },
-      { name: "Sum Voleak (R1)", username: "im_voleak", user_id: 655365866 },
-    ],
+    R3: [{ name: "SAMNANG-CE(R3)", username: "Nang230526", user_id: 5958360537 }],
     R4: [{ name: "Noeum Makly CE (R4)", username: "Makly009", user_id: 1037692560 }],
     R5: [{ name: "Chan Sela CE(R5)", username: "chan_sela", user_id: 672970722 }],
     R6: [{ name: "Maneth Houth CE (R6-R7)", username: "", user_id: 927032371 }],
@@ -1076,6 +1075,13 @@ export async function handleCronScheduled(db, env) {
   }
   for (const [reg, list] of Object.entries(DEFAULT_CONTROLLERS_BY_REGION)) {
     if (!ctrlByRegion.has(reg)) ctrlByRegion.set(reg, list);
+  }
+  const ctrlByGroup = new Map();
+  for (const c of grpCtrlRes?.results || []) {
+    const code = String(c.group_code || "").trim().toUpperCase();
+    if (!code) continue;
+    if (!ctrlByGroup.has(code)) ctrlByGroup.set(code, []);
+    ctrlByGroup.get(code).push(c);
   }
   const missTodayMap = new Map();
   for (const m of missCntRes.results || []) {
@@ -1131,7 +1137,12 @@ export async function handleCronScheduled(db, env) {
     if (!missingByWin.size) continue;
 
     const reg = String(regionFromGroup(g.group_name) || "").toUpperCase();
-    const ctrls = ctrlByRegion.get(reg) || [];
+    const gDealer = normalizeDealerCode("", g.group_name);
+    const ctrls =
+      ctrlByGroup.get(gDealer) ||
+      ctrlByGroup.get(String(g.group_name || "").trim().toUpperCase()) ||
+      ctrlByRegion.get(reg) ||
+      [];
     const fmtCtrl = (c) => {
       const cname = escHtml(c.name || "");
       const uname = String(c.username || "").replace(/^@/, "").trim();

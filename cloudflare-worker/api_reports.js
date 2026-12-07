@@ -1072,7 +1072,7 @@ export async function handleActivity(db, days = 7, kind = "all", page = 1, size 
 
 export async function handleMissingReport(db, fromDate, toDate) {
   const { startDay, endDay, startIso, endIso } = clampDateRange(fromDate, toDate);
-  const [alertsRes, rosterRes, visitsRes] = await db.batch([
+  const [alertsRes, rosterRes, visitsRes, regCtrlRes, grpCtrlRes] = await db.batch([
     db.prepare(
       `SELECT id, telegram_user_id, group_id, group_name, name, username, region, dealer, position,
               missed_at, reason_text, voice_to_text
@@ -1087,8 +1087,17 @@ export async function handleMissingReport(db, fromDate, toDate) {
        FROM pin_history WHERE group_id < 0 AND pinned_at >= ? AND pinned_at < ?
        GROUP BY telegram_user_id, group_id`
     ).bind(startIso, endIso),
+    db.prepare(`SELECT region, name FROM regional_controllers`),
+    db.prepare(`SELECT group_code, name FROM controller_group_assignments`),
   ]);
 
+  const regCtrlMap = new Map((regCtrlRes?.results || []).map((r) => [String(r.region || "").toUpperCase(), r.name || ""]));
+  const grpCtrlMap = new Map();
+  for (const c of grpCtrlRes?.results || []) {
+    const k = String(c.group_code || "").trim().toUpperCase();
+    if (!k) continue;
+    grpCtrlMap.set(k, grpCtrlMap.has(k) ? `${grpCtrlMap.get(k)}, ${c.name}` : c.name);
+  }
   const rosterByTid = new Map();
   for (const r of rosterRes.results || []) {
     if (r.telegram_user_id) rosterByTid.set(Number(r.telegram_user_id), r);
@@ -1099,6 +1108,14 @@ export async function handleMissingReport(db, fromDate, toDate) {
     const ri = rosterByTid.get(tid);
     const key = `${tid}|${a.group_id}`;
     if (!byUser.has(key)) {
+      const regVal = String(a.region || ri?.region || regionFromGroup(a.group_name) || "").toUpperCase();
+      const dlrVal = normalizeDealerCode(a.dealer || ri?.dealer || "", a.group_name);
+      const ctrlVal =
+        grpCtrlMap.get(dlrVal) ||
+        grpCtrlMap.get(String(a.group_name || "").trim().toUpperCase()) ||
+        regCtrlMap.get(regVal) ||
+        ri?.controller ||
+        "";
       byUser.set(key, {
         telegram_id: String(tid || ""),
         employee_id: ri?.employee_id || "",
@@ -1106,10 +1123,10 @@ export async function handleMissingReport(db, fromDate, toDate) {
         username: a.username || "",
         group_id: String(a.group_id || ""),
         group: a.group_name || "",
-        region: a.region || ri?.region || regionFromGroup(a.group_name),
-        dealer: normalizeDealerCode(a.dealer || ri?.dealer || "", a.group_name),
+        region: regVal,
+        dealer: dlrVal,
         position: a.position || ri?.position || "SA",
-        controller: ri?.controller || "",
+        controller: ctrlVal,
         total_visit: 0,
         total_miss: 0,
         written_count: 0,

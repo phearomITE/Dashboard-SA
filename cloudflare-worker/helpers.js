@@ -120,7 +120,7 @@ const PRODUCT_PATTERNS = [
 export const CONTROLLERS_BY_REGION = {
   R1: [{ name: "Sovannry ON", username: "SovannryOn", user_id: 1624535403 }],
   R2: [{ name: "Nop Rathchantha", username: "RathchanthaNop", user_id: 1480784591 }],
-  R3: [{ name: "SUM Voleak", username: "SumVoleak", user_id: 1471072285 }],
+  R3: [{ name: "SAMNANG-CE(R3)", username: "Nang230526", user_id: 5958360537 }],
   R4: [{ name: "Noeum Makly CE (R4)", username: "MaklyNoeum", user_id: 1091285936 }],
   R5: [{ name: "CHAN Sela", username: "ChanSela", user_id: 1126458709 }],
   R6: [{ name: "HOUTH Maneth", username: "ManethHouth", user_id: 1207807918 }],

@@ -70,6 +70,18 @@ export async function handleWorkspace(db) {
   for (const r of activePinsRes.results || []) if (r.tid) activeTodayTids.add(Number(r.tid));
   for (const r of activeRepsRes.results || []) if (r.tid) activeTodayTids.add(Number(r.tid));
 
+  const regOverride = new Map();
+  for (const rc of regCtrlRes?.results || []) {
+    regOverride.set(String(rc.region || "").toUpperCase(), rc);
+  }
+  const dealerCtrlMap = new Map();
+  for (const c of ctrlAssignRes.results || []) {
+    const code = String(c.group_code || "").trim().toUpperCase();
+    if (!code) continue;
+    if (!dealerCtrlMap.has(code)) dealerCtrlMap.set(code, []);
+    dealerCtrlMap.get(code).push(c);
+  }
+
   const groupMemberCounts = new Map();
   const roster = (rosterRes.results || []).map((row) => {
     const group = registered.get(normalizeGroupName(row.group_name));
@@ -89,8 +101,19 @@ export async function handleWorkspace(db) {
       status = "Starts tomorrow";
     }
 
-    const regCtrls = CONTROLLERS_BY_REGION[String(row.region || "").toUpperCase()] || [];
-    const controller = row.controller || regCtrls.map((c) => c.name).join(", ");
+    const regKey = String(row.region || "").toUpperCase();
+    const dealerCode = normalizeDealerCode(row.dealer, row.group_name);
+    const dealerCtrls =
+      dealerCtrlMap.get(dealerCode) ||
+      dealerCtrlMap.get(String(row.group_name || "").trim().toUpperCase()) ||
+      [];
+    const regOv = regOverride.get(regKey);
+    const regCtrls = regOv ? [regOv] : CONTROLLERS_BY_REGION[regKey] || [];
+    const controller = dealerCtrls.length
+      ? dealerCtrls.map((c) => c.name).join(", ")
+      : regCtrls.length
+      ? regCtrls.map((c) => c.name).join(", ")
+      : row.controller || "";
     const gidStr = gid ? String(gid) : "";
     if (row.is_active && gidStr) groupMemberCounts.set(gidStr, (groupMemberCounts.get(gidStr) || 0) + 1);
 
@@ -103,7 +126,7 @@ export async function handleWorkspace(db) {
       group: row.group_name,
       group_id: gidStr,
       region: row.region,
-      dealer: normalizeDealerCode(row.dealer, row.group_name),
+      dealer: dealerCode,
       controller,
       position: row.position,
       shift: row.working_time,
@@ -120,10 +143,6 @@ export async function handleWorkspace(db) {
 
   const prefs = prefsRes.results?.[0] || {};
   const botPausedUntil = prefs.bot_paused_until && prefs.bot_paused_until > nowIso ? prefs.bot_paused_until : null;
-  const regOverride = new Map();
-  for (const rc of regCtrlRes?.results || []) {
-    regOverride.set(String(rc.region || "").toUpperCase(), rc);
-  }
   const controllers = [];
   for (const [region, items] of Object.entries(CONTROLLERS_BY_REGION)) {
     const ov = regOverride.get(region);
@@ -596,6 +615,10 @@ export async function handleCrudMutation(request, url, db, env) {
         )
         .bind(scope, body.name, uname, uid, nowIso)
         .run();
+      await db
+        .prepare(`UPDATE sa_list SET controller = ?, updated_at = ? WHERE UPPER(region) = ? AND is_deleted = 0`)
+        .bind(body.name, nowIso, scope)
+        .run();
     } else {
       await db
         .prepare(
@@ -603,6 +626,10 @@ export async function handleCrudMutation(request, url, db, env) {
            VALUES (?, ?, ?, ?, ?, ?)`
         )
         .bind(uid, scope, body.name, uname, nowIso, nowIso)
+        .run();
+      await db
+        .prepare(`UPDATE sa_list SET controller = ?, updated_at = ? WHERE (UPPER(dealer) = ? OR UPPER(group_name) = ?) AND is_deleted = 0`)
+        .bind(body.name, nowIso, scope, scope)
         .run();
     }
     return jsonResponse({ ok: true });
@@ -613,6 +640,13 @@ export async function handleCrudMutation(request, url, db, env) {
     const uid = Number(ctrlDel[2]);
     if (/^R[1-8]$/.test(scope)) {
       await db.prepare(`DELETE FROM regional_controllers WHERE region = ? AND user_id = ?`).bind(scope, uid).run();
+      const defName = (CONTROLLERS_BY_REGION[scope] || []).map((c) => c.name).join(", ");
+      if (defName) {
+        await db
+          .prepare(`UPDATE sa_list SET controller = ?, updated_at = ? WHERE UPPER(region) = ? AND is_deleted = 0`)
+          .bind(defName, nowIso, scope)
+          .run();
+      }
     }
     await db.prepare(`DELETE FROM controller_group_assignments WHERE group_code = ? AND user_id = ?`).bind(scope, uid).run();
     return jsonResponse({ ok: true });
