@@ -34,6 +34,7 @@ export async function handleWorkspace(db) {
     incidentsRes,
     activePinsRes,
     activeRepsRes,
+    regCtrlRes,
   ] = await db.batch([
     db.prepare(`SELECT group_id, group_name, is_active FROM telegram_groups WHERE group_id < 0 ORDER BY group_name`),
     db.prepare(`SELECT * FROM sa_users WHERE is_from_list = 1`),
@@ -51,6 +52,7 @@ export async function handleWorkspace(db) {
       `SELECT DISTINCT telegram_user_id AS tid FROM sale_photo_reports
        WHERE group_id < 0 AND submitted_at >= ? AND submitted_at < ?`
     ).bind(todayStart, todayEnd),
+    db.prepare(`SELECT region, name, username, user_id FROM regional_controllers`),
   ]);
 
   const groups = groupsRes.results || [];
@@ -118,10 +120,19 @@ export async function handleWorkspace(db) {
 
   const prefs = prefsRes.results?.[0] || {};
   const botPausedUntil = prefs.bot_paused_until && prefs.bot_paused_until > nowIso ? prefs.bot_paused_until : null;
+  const regOverride = new Map();
+  for (const rc of regCtrlRes?.results || []) {
+    regOverride.set(String(rc.region || "").toUpperCase(), rc);
+  }
   const controllers = [];
   for (const [region, items] of Object.entries(CONTROLLERS_BY_REGION)) {
-    for (const c of items) {
-      controllers.push({ name: c.name, telegram_id: String(c.user_id), username: c.username, scope: region, regional: true });
+    const ov = regOverride.get(region);
+    if (ov) {
+      controllers.push({ name: ov.name, telegram_id: String(ov.user_id), username: ov.username || "", scope: region, regional: true });
+    } else {
+      for (const c of items) {
+        controllers.push({ name: c.name, telegram_id: String(c.user_id), username: c.username, scope: region, regional: true });
+      }
     }
   }
   for (const c of ctrlAssignRes.results || []) {
@@ -574,18 +585,36 @@ export async function handleCrudMutation(request, url, db, env) {
 
   // Controllers
   if (path === "/api/controllers" && method === "PUT") {
-    await db
-      .prepare(
-        `INSERT OR REPLACE INTO controller_group_assignments (user_id, group_code, name, username, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      )
-      .bind(Number(body.telegram_id), String(body.scope || "").toUpperCase(), body.name, body.username || "", nowIso, nowIso)
-      .run();
+    const scope = String(body.scope || "").trim().toUpperCase();
+    const uid = Number(body.telegram_id);
+    const uname = String(body.username || "").replace(/^@/, "").trim();
+    if (/^R[1-8]$/.test(scope)) {
+      await db
+        .prepare(
+          `INSERT OR REPLACE INTO regional_controllers (region, name, username, user_id, updated_at)
+           VALUES (?, ?, ?, ?, ?)`
+        )
+        .bind(scope, body.name, uname, uid, nowIso)
+        .run();
+    } else {
+      await db
+        .prepare(
+          `INSERT OR REPLACE INTO controller_group_assignments (user_id, group_code, name, username, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .bind(uid, scope, body.name, uname, nowIso, nowIso)
+        .run();
+    }
     return jsonResponse({ ok: true });
   }
   const ctrlDel = path.match(/^\/api\/controllers\/([^/]+)\/(\d+)$/);
   if (ctrlDel && method === "DELETE") {
-    await db.prepare(`DELETE FROM controller_group_assignments WHERE group_code = ? AND user_id = ?`).bind(decodeURIComponent(ctrlDel[1]), Number(ctrlDel[2])).run();
+    const scope = decodeURIComponent(ctrlDel[1]).trim().toUpperCase();
+    const uid = Number(ctrlDel[2]);
+    if (/^R[1-8]$/.test(scope)) {
+      await db.prepare(`DELETE FROM regional_controllers WHERE region = ? AND user_id = ?`).bind(scope, uid).run();
+    }
+    await db.prepare(`DELETE FROM controller_group_assignments WHERE group_code = ? AND user_id = ?`).bind(scope, uid).run();
     return jsonResponse({ ok: true });
   }
 
