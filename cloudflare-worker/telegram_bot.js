@@ -719,23 +719,43 @@ export async function handleTelegramWebhook(request, db, env) {
     return new Response("ok");
   }
 
+  const replied = msg.reply_to_message;
+  const tid = Number(msg.from.id);
+  const gid = Number(msg.chat.id);
+  const hasPhoto = Array.isArray(msg.photo) && msg.photo.length > 0;
+  const isSaleReport = hasPhoto || Boolean(text && !text.startsWith("/") && looksLikeSaleForm(text));
+  const isLocationPin = Boolean(msg.location && msg.location.latitude != null && msg.location.longitude != null);
+  const hasVoice = Boolean(msg.voice || msg.audio);
+  const isReplyToBot = Boolean(replied?.from?.is_bot);
+  const cleanReason = hasVoice
+    ? text || "[Voice Reason]"
+    : !hasPhoto && !msg.location && text && !text.startsWith("/") && !looksLikeSaleForm(text)
+    ? text.trim()
+    : "";
   const eventMs = msg.date ? Number(msg.date) * 1000 : Date.now();
   const localDt = localNowDate(eventMs);
+  const todayKeyStr = localTodayStr(localDt);
+  const missedMemKey = `${todayKeyStr}:${gid}:${tid}`;
+  const isMissingReason = Boolean(
+    gid < 0 && cleanReason && cleanReason.length >= 2 && (hasVoice || isReplyToBot || MEM_MISSED_TODAY.has(missedMemKey))
+  );
+
+  // Skip casual group chatter/stickers/reactions with 0 D1 reads
+  if (!isSaleReport && !isLocationPin && !isMissingReason) {
+    return new Response("ok");
+  }
+
   const nowIso = formatLocalISO(localDt);
   const [winStart, winEnd] = getWindowBounds(localDt);
-  const gid = Number(msg.chat.id);
   const gname = String(msg.chat.title || gid);
-  const tid = Number(msg.from.id);
   const fullName = [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" ").trim() || msg.from.username || String(tid);
   const uname = msg.from.username || null;
 
   const { saUserId, region, dealer } = await ensureGroupAndUser(db, env, msg.chat, msg.from, nowIso);
-  const replied = msg.reply_to_message;
   const sameReply = Boolean(replied && Number(replied.from?.id) === tid);
 
   // 1. Photo or text sale form
-  const hasPhoto = Array.isArray(msg.photo) && msg.photo.length > 0;
-  if (hasPhoto || (text && !text.startsWith("/") && looksLikeSaleForm(text))) {
+  if (isSaleReport) {
     const rLoc = sameReply ? replied?.location : null;
     const rLat = rLoc ? Number(rLoc.latitude) : null;
     const rLon = rLoc ? Number(rLoc.longitude) : null;
@@ -796,7 +816,7 @@ export async function handleTelegramWebhook(request, db, env) {
   }
 
   // 2. GPS location pin
-  if (msg.location && msg.location.latitude != null && msg.location.longitude != null) {
+  if (isLocationPin) {
     const lat = Number(msg.location.latitude);
     const lon = Number(msg.location.longitude);
     const updateId = update.update_id ? Number(update.update_id) : null;
@@ -869,16 +889,7 @@ export async function handleTelegramWebhook(request, db, env) {
   }
 
   // 3. Track Missing-Report Reason (only when replying to bot, voice message, or user missed today)
-  const hasVoice = Boolean(msg.voice || msg.audio);
-  const isReplyToBot = Boolean(replied?.from?.is_bot);
-  const cleanReason = hasVoice
-    ? text || "[Voice Reason]"
-    : !hasPhoto && !msg.location && text && !text.startsWith("/") && !looksLikeSaleForm(text)
-    ? text.trim()
-    : "";
-  const todayKeyStr = localTodayStr(localDt);
-  const missedMemKey = `${todayKeyStr}:${gid}:${tid}`;
-  if (gid < 0 && cleanReason && cleanReason.length >= 2 && (hasVoice || isReplyToBot || MEM_MISSED_TODAY.has(missedMemKey))) {
+  if (isMissingReason) {
     const todayStart = `${todayKeyStr}T00:00:00`;
     const openAlert = await db
       .prepare(
@@ -910,7 +921,7 @@ export async function handleTelegramWebhook(request, db, env) {
  */
 async function ensureD1Indexes(db, env) {
   if (!env?.ASSETS_KV) return;
-  const done = await env.ASSETS_KV.get("_d1_indexes_v3_done").catch(() => null);
+  const done = await env.ASSETS_KV.get("_d1_indexes_v4_done").catch(() => null);
   if (done) return;
   try {
     await db.batch([
@@ -920,11 +931,15 @@ async function ensureD1Indexes(db, env) {
       db.prepare(`DROP INDEX IF EXISTS idx_reports_submitted_at`),
       db.prepare(`DROP INDEX IF EXISTS idx_sale_reports_group`),
       db.prepare(`CREATE INDEX IF NOT EXISTS idx_pin_history_pinned ON pin_history(pinned_at)`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_pin_grp_uid_at ON pin_history(group_id, telegram_user_id, pinned_at DESC)`),
       db.prepare(`CREATE INDEX IF NOT EXISTS idx_sale_reports_sub ON sale_photo_reports(submitted_at)`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_miss_missed_at ON missing_sale_photo_alerts(missed_at)`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_miss_grp_uid_at ON missing_sale_photo_alerts(group_id, telegram_user_id, missed_at DESC)`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_sa_users_tid_gid ON sa_users(telegram_user_id, group_id)`),
       db.prepare(`CREATE INDEX IF NOT EXISTS idx_incident_detected_at ON incident_memory(detected_at DESC, id DESC)`),
       db.prepare(`DELETE FROM incident_memory WHERE id NOT IN (SELECT id FROM incident_memory ORDER BY detected_at DESC, id DESC LIMIT 200)`),
     ]);
-    await env.ASSETS_KV.put("_d1_indexes_v3_done", "1", { expirationTtl: 86400 * 30 }).catch(() => {});
+    await env.ASSETS_KV.put("_d1_indexes_v4_done", "1", { expirationTtl: 86400 * 30 }).catch(() => {});
   } catch {
     // Will retry automatically on next cron tick (e.g. after UTC midnight quota reset)
   }
