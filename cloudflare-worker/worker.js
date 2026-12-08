@@ -301,7 +301,7 @@ export default {
       if (path === "/api/live-map" && method === "GET") {
         const today = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
         const toD = url.searchParams.get("to_date") || url.searchParams.get("day") || today;
-        const ttl = toD < today ? 1800 : 300;
+        const ttl = toD < today ? 21600 : 300;
         return await cachedApiJson(request, env, ctx, ttl, () =>
           handleLiveMap(db, url.searchParams.get("day"), url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
@@ -316,7 +316,7 @@ export default {
       if (path === "/api/report-daily" && method === "GET") {
         const today = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
         const toD = url.searchParams.get("to_date") || today;
-        return await cachedApiJson(request, env, ctx, toD < today ? 1800 : 180, () =>
+        return await cachedApiJson(request, env, ctx, toD < today ? 21600 : 300, () =>
           handleReportDaily(db, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }
@@ -326,7 +326,7 @@ export default {
       if (path === "/api/report-daily/products" && method === "GET") {
         const today = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
         const toD = url.searchParams.get("to_date") || today;
-        return await cachedApiJson(request, env, ctx, toD < today ? 1800 : 180, () =>
+        return await cachedApiJson(request, env, ctx, toD < today ? 21600 : 300, () =>
           handleReportDailyProducts(db, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }
@@ -336,7 +336,7 @@ export default {
       if (path === "/api/analytics" && method === "GET") {
         const today = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
         const toD = url.searchParams.get("to_date") || today;
-        return await cachedApiJson(request, env, ctx, toD < today ? 1800 : 300, () =>
+        return await cachedApiJson(request, env, ctx, toD < today ? 21600 : 900, () =>
           handleAnalytics(
             db,
             url.searchParams.get("days") || 7,
@@ -346,7 +346,7 @@ export default {
         );
       }
       if (path === "/api/activity" && method === "GET") {
-        return await cachedApiJson(request, env, ctx, 180, () =>
+        return await cachedApiJson(request, env, ctx, 300, () =>
           handleActivity(
             db,
             url.searchParams.get("days") || 7,
@@ -361,7 +361,7 @@ export default {
       if (path === "/api/missing-report" && method === "GET") {
         const today = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
         const toD = url.searchParams.get("to_date") || today;
-        return await cachedApiJson(request, env, ctx, toD < today ? 1800 : 180, () =>
+        return await cachedApiJson(request, env, ctx, toD < today ? 21600 : 600, () =>
           handleMissingReport(db, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
         );
       }

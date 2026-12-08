@@ -851,12 +851,12 @@ export async function handleAnalytics(db, days = 7, fromDate = null, toDate = nu
   const dates = [];
   for (let d = startDay; d <= endDay; d = addDaysStr(d, 1)) {
     dates.push(d);
-    if (dates.length > 367) break;
+    if (dates.length >= 31) break;
   }
   const startIso = `${dates[0]}T00:00:00`;
   const endIso = `${addDaysStr(dates[dates.length - 1], 1)}T00:00:00`;
 
-  const [pinsRes, repsRes, alertsRes, rosterRes, alUsersRes, visitorsRes] = await db.batch([
+  const [pinsRes, repsRes, alertsRes, rosterRes, alUsersRes] = await db.batch([
     db.prepare(
       `SELECT substr(COALESCE(event_at, pinned_at), 1, 10) AS d, group_name, region, dealer, telegram_user_id, COUNT(*) AS n
        FROM pin_history WHERE group_id < 0 AND pinned_at >= ? AND pinned_at < ?
@@ -879,10 +879,6 @@ export async function handleAnalytics(db, days = 7, fromDate = null, toDate = nu
       `SELECT telegram_user_id, group_name, region, dealer, alert_pause_start, alert_paused_until
        FROM sa_users WHERE is_from_list = 1 AND alert_paused_until IS NOT NULL AND alert_paused_until >= ?`
     ).bind(startIso),
-    db.prepare(
-      `SELECT COUNT(DISTINCT telegram_user_id) AS v
-       FROM pin_history WHERE group_id < 0 AND pinned_at >= ? AND pinned_at < ?`
-    ).bind(startIso, endIso),
   ]);
 
   const series = Object.fromEntries(dates.map((d) => [d, { date: d, reports: 0, pins: 0, alerts: 0, al: 0 }]));
@@ -921,6 +917,7 @@ export async function handleAnalytics(db, days = 7, fromDate = null, toDate = nu
   };
 
   const activeByDayScope = new Map();
+  const uniqueVisitors = new Set();
   for (const r of pinsRes.results || []) {
     const [reg, dlr] = resolveScope(r.group_name, r.region, r.dealer, r.telegram_user_id);
     const n = Number(r.n || 0);
@@ -929,7 +926,11 @@ export async function handleAnalytics(db, days = 7, fromDate = null, toDate = nu
     ensureScope(r.d, reg, dlr).checkin += n;
     const ak = `${r.d}|${reg}|${dlr}`;
     if (!activeByDayScope.has(ak)) activeByDayScope.set(ak, new Set());
-    if (r.telegram_user_id) activeByDayScope.get(ak).add(Number(r.telegram_user_id));
+    if (r.telegram_user_id) {
+      const uidNum = Number(r.telegram_user_id);
+      activeByDayScope.get(ak).add(uidNum);
+      uniqueVisitors.add(uidNum);
+    }
   }
 
   for (const r of repsRes.results || []) {
@@ -994,7 +995,7 @@ export async function handleAnalytics(db, days = 7, fromDate = null, toDate = nu
     previous: {},
     regional: [...regional.values()].sort((a, b) => a.region.localeCompare(b.region)),
     daily_scope: [...dailyScope.values()].sort((a, b) => a.date.localeCompare(b.date) || a.region.localeCompare(b.region) || a.dealer.localeCompare(b.dealer)),
-    visitors: Number(visitorsRes.results?.[0]?.v || 0),
+    visitors: uniqueVisitors.size,
     written_alerts: writtenAlerts,
     unwritten_alerts: Math.max(0, totalAlerts - writtenAlerts),
     from_date: dates[0],
@@ -1010,46 +1011,38 @@ export async function handleActivity(db, days = 7, kind = "all", page = 1, size 
   const pageNum = Math.max(1, Number(page) || 1);
   const sizeNum = Math.min(100, Math.max(1, Number(size) || 10));
   const offset = (pageNum - 1) * sizeNum;
-  const branchLimit = offset + sizeNum;
+  const branchLimit = offset + sizeNum + 1;
 
-  const countStmts = [];
   const parts = [];
   const binds = [];
   if (kind === "all" || kind === "reports") {
-    countStmts.push(
-      db.prepare(`SELECT COUNT(*) AS c FROM sale_photo_reports WHERE submitted_at >= ? AND submitted_at < ?`).bind(startIso, endIso)
-    );
     parts.push(
       `SELECT * FROM (SELECT id, 'reports' AS kind, submitted_at AS at, telegram_user_id AS telegram_id, name, group_name, group_id, caption AS reason FROM sale_photo_reports WHERE submitted_at >= ? AND submitted_at < ? ORDER BY submitted_at DESC, id DESC LIMIT ?)`
     );
     binds.push(startIso, endIso, branchLimit);
   }
   if (kind === "all" || kind === "pins") {
-    countStmts.push(
-      db.prepare(`SELECT COUNT(*) AS c FROM pin_history WHERE pinned_at >= ? AND pinned_at < ?`).bind(startIso, endIso)
-    );
     parts.push(
       `SELECT * FROM (SELECT id, 'pins' AS kind, COALESCE(event_at, pinned_at) AS at, telegram_user_id AS telegram_id, name, group_name, group_id, NULL AS reason FROM pin_history WHERE pinned_at >= ? AND pinned_at < ? ORDER BY pinned_at DESC, id DESC LIMIT ?)`
     );
     binds.push(startIso, endIso, branchLimit);
   }
   if (kind === "all" || kind === "alerts") {
-    countStmts.push(
-      db.prepare(`SELECT COUNT(*) AS c FROM missing_sale_photo_alerts WHERE missed_at >= ? AND missed_at < ?`).bind(startIso, endIso)
-    );
     parts.push(
       `SELECT * FROM (SELECT id, 'alerts' AS kind, missed_at AS at, telegram_user_id AS telegram_id, name, group_name, group_id, reason_text AS reason FROM missing_sale_photo_alerts WHERE missed_at >= ? AND missed_at < ? ORDER BY missed_at DESC, id DESC LIMIT ?)`
     );
     binds.push(startIso, endIso, branchLimit);
   }
   const unionSql = parts.join(" UNION ALL ");
-  const batchRes = await db.batch([
-    ...countStmts,
-    db.prepare(`SELECT * FROM (${unionSql}) ORDER BY at DESC, kind ASC, id DESC LIMIT ? OFFSET ?`).bind(...binds, sizeNum, offset),
-  ]);
-  const total = countStmts.reduce((sum, _, idx) => sum + Number(batchRes[idx]?.results?.[0]?.c || 0), 0);
-  const rowsRes = batchRes[countStmts.length];
-  const events = (rowsRes.results || []).map((row) => {
+  const rowsRes = await db
+    .prepare(`SELECT * FROM (${unionSql}) ORDER BY at DESC, kind ASC, id DESC LIMIT ? OFFSET ?`)
+    .bind(...binds, sizeNum + 1, offset)
+    .all();
+  const rawRows = rowsRes.results || [];
+  const hasMore = rawRows.length > sizeNum;
+  const pageRows = hasMore ? rawRows.slice(0, sizeNum) : rawRows;
+  const total = offset + pageRows.length + (hasMore ? sizeNum : 0);
+  const events = pageRows.map((row) => {
     let detail = row.kind === "alerts" ? row.reason || "Awaiting reason" : row.kind === "pins" ? "Location received" : "Report received";
     if (row.kind === "reports" && row.reason) {
       const f = reportDetails(row.reason);
