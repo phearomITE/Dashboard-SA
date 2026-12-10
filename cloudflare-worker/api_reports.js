@@ -12,9 +12,11 @@ import {
   cleanNum,
   extractProductQuantities,
   extractPurchasedSkus,
+  findNearestVillage,
   formatLocalISO,
   groupCodeFromName,
   haversineKm,
+  loadVillageGrid,
   localNowDate,
   localTodayStr,
   normalizeDealerCode,
@@ -640,8 +642,9 @@ async function loadRoutePlan(env, ym) {
 export async function handleLiveMap(db, day, fromDate, toDate, env = null) {
   const { now, startDay, endDay, startIso, endIso } = clampDateRange(fromDate || day, toDate || day);
   const planYm = String(endDay || startDay || "").slice(0, 7);
-  const [routePlan, batchRes] = await Promise.all([
+  const [routePlan, villageGrid, batchRes] = await Promise.all([
     loadRoutePlan(env, planYm),
+    loadVillageGrid(env),
     db.batch([
       db.prepare(
         `SELECT id, telegram_user_id, group_id, group_name, name, username, lat, lon, map_link,
@@ -735,10 +738,15 @@ export async function handleLiveMap(db, day, fromDate, toDate, env = null) {
         .toLowerCase()
         .replace(/\b(ti\s*(muoy|pir|bei|buon|pram|prammuoy)|[1-9])\b/g, "")
         .replace(/[^a-z0-9]+/g, "");
-    const actualComm = normComBase(p.commune);
+    const vInfo = findNearestVillage(villageGrid, lat, lon);
+    const actualComm = normComBase(p.commune || vInfo?.commune_en);
+    const rawPlanNorm = String(dayPlan?.raw || "").replace(/[\s\u200b]+/g, "");
+    const vilKmNorm = String(vInfo?.village_km || "").replace(/[\s\u200b]+/g, "");
+    const matchedByVillage = Boolean(vilKmNorm && vilKmNorm.length >= 2 && rawPlanNorm.includes(vilKmNorm));
     const wrongPlan = Boolean(
       dayPlan &&
         !dayPlan.off &&
+        !matchedByVillage &&
         plannedCommunes.length > 0 &&
         actualComm &&
         !plannedCommunes.some((c) => {
@@ -761,7 +769,9 @@ export async function handleLiveMap(db, day, fromDate, toDate, env = null) {
       group: canonicalDashboardGroupName(p.group_name || String(p.group_id || "")),
       province: p.province || null,
       district: p.district || null,
-      commune: p.commune || null,
+      commune: p.commune || vInfo?.commune_en || null,
+      village: vInfo?.village || null,
+      village_km: vInfo?.village_km || null,
       lat,
       lon,
       at: p.at,

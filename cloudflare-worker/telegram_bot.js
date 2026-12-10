@@ -5,10 +5,12 @@ import { handleApproveCallback } from "./api_auth.js";
 import {
   GLOBAL_MANAGEMENT_USER_IDS,
   addDaysStr,
+  findNearestVillage,
   formatLocalISO,
   groupCodeFromName,
   haversineKm,
   isControlGroup,
+  loadVillageGrid,
   localNowDate,
   localTodayStr,
   looksLikeSaleForm,
@@ -941,12 +943,17 @@ export async function handleTelegramWebhook(request, db, env) {
               .toLowerCase()
               .replace(/\b(ti\s*(muoy|pir|bei|buon|pram|prammuoy)|[1-9])\b/g, "")
               .replace(/[^a-z0-9]+/g, "");
-          const actBase = normComBase(comm);
+          const vGrid = await loadVillageGrid(env);
+          const vInfo = findNearestVillage(vGrid, lat, lon);
+          const rawPlanNorm = String(dayPlan?.raw || "").replace(/[\s\u200b]+/g, "");
+          const vilKmNorm = String(vInfo?.village_km || "").replace(/[\s\u200b]+/g, "");
+          const matchedByVil = Boolean(vilKmNorm && vilKmNorm.length >= 2 && rawPlanNorm.includes(vilKmNorm));
+          const actBase = normComBase(comm || vInfo?.commune_en);
           const isMatchedCom = plannedComs.some((c) => {
             const pc = normComBase(c);
             return pc === actBase || (pc.length >= 4 && actBase.length >= 4 && (pc.includes(actBase) || actBase.includes(pc)));
           });
-          if (dayPlan && !dayPlan.off && plannedComs.length > 0 && actBase && !isMatchedCom) {
+          if (dayPlan && !dayPlan.off && !matchedByVil && plannedComs.length > 0 && actBase && !isMatchedCom) {
             const wpKey = `${todayKey}:${tid}:${comm.toLowerCase()}`;
             if (!MEM_WRONG_PLAN_SENT.has(wpKey)) {
               if (MEM_WRONG_PLAN_SENT.size > 3000) MEM_WRONG_PLAN_SENT.clear();
@@ -962,6 +969,7 @@ export async function handleTelegramWebhook(request, db, env) {
                   `• Group: <code>${gname.replace(/[<>&]/g, " ")}</code>\n` +
                   `• Time: <code>${nowIso.replace("T", " ")}</code>\n` +
                   `• Planned: ${String(dayPlan.raw || "").slice(0, 120).replace(/[<>&]/g, " ")}\n` +
+                  (vInfo?.village ? `• Actual Village: <b>${vInfo.village.replace(/[<>&]/g, " ")}</b>\n` : "") +
                   `• Actual GPS: <b>${[prov, dist, comm].filter(Boolean).join(" / ")}</b>\n` +
                   `• Map: https://maps.google.com/?q=${lat},${lon}`,
               };

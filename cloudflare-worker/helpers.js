@@ -383,3 +383,58 @@ export function jsonResponse(data, status = 200, extraHeaders = {}) {
     },
   });
 }
+
+let MEM_VILLAGE_GRID = null;
+
+export async function loadVillageGrid(env) {
+  if (MEM_VILLAGE_GRID) return MEM_VILLAGE_GRID;
+  if (!env?.ASSETS_KV) return null;
+  const rows = await env.ASSETS_KV.get("_kh_villages.json", "json").catch(() => null);
+  if (!Array.isArray(rows) || !rows.length) return null;
+  const grid = new Map();
+  for (let i = 0; i < rows.length; i++) {
+    const v = rows[i];
+    const key = `${Math.floor(v[0] * 10)}:${Math.floor(v[1] * 10)}`;
+    let bucket = grid.get(key);
+    if (!bucket) {
+      bucket = [];
+      grid.set(key, bucket);
+    }
+    bucket.push(v);
+  }
+  MEM_VILLAGE_GRID = grid;
+  return grid;
+}
+
+export function findNearestVillage(grid, lat, lon) {
+  if (!grid || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const bx = Math.floor(lat * 10);
+  const by = Math.floor(lon * 10);
+  let best = null;
+  let bestD2 = Infinity;
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      const bucket = grid.get(`${bx + dx}:${by + dy}`);
+      if (!bucket) continue;
+      for (let i = 0; i < bucket.length; i++) {
+        const v = bucket[i];
+        const dLat = v[0] - lat;
+        const dLon = v[1] - lon;
+        const d2 = dLat * dLat + dLon * dLon;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          best = v;
+        }
+      }
+    }
+  }
+  if (!best || bestD2 > 0.04) return null; // > ~22 km away -> outside Cambodia
+  const km = best[2] || "";
+  const en = best[3] || "";
+  return {
+    village_km: km,
+    village_en: en,
+    village: km ? `ភូមិ ${km}${en ? ` (${en})` : ""}` : en,
+    commune_en: best[4] || "",
+  };
+}

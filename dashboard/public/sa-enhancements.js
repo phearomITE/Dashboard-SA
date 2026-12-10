@@ -562,7 +562,7 @@
                     <th style="padding:10px 12px">SA Name</th>
                     <th style="padding:10px 12px">Region / Dealer</th>
                     <th style="padding:10px 12px">Time</th>
-                    <th style="padding:10px 12px">Actual GPS Commune</th>
+                    <th style="padding:10px 12px">Actual GPS Village & Commune</th>
                     <th style="padding:10px 12px">Planned Villages (ភូមិ)</th>
                     <th style="padding:10px 12px">Converted Commune(s)</th>
                     <th style="padding:10px 12px">Plan Status</th>
@@ -580,7 +580,7 @@
                       <td style="${wrapCell};max-width:190px;font-weight:600">${esc(e.name)}</td>
                       <td style="padding:9px 12px;white-space:nowrap">${esc(e.region)} / ${esc(e.dealer)}</td>
                       <td style="padding:9px 12px;white-space:nowrap">${esc(String(e.at || "").slice(11, 16))}</td>
-                      <td style="${wrapCell};max-width:180px;color:${e.wrong_plan ? "#dc2626" : "#0f172a"};font-weight:600">${esc([e.commune, e.district].filter(Boolean).join(", ") || "—")}</td>
+                      <td style="${wrapCell};max-width:210px;color:${e.wrong_plan ? "#dc2626" : "#0f172a"};font-weight:600">${esc([e.village, e.commune, e.district].filter(Boolean).join(" · ") || "—")}</td>
                       <td style="${wrapCell}">${esc((e.planned_route || "—").slice(0, 110))}</td>
                       <td style="${wrapCell};max-width:210px;color:#0f766e">${esc((e.planned_communes || []).join(", ") || (e.planned_route ? "Dealer Area" : "—"))}</td>
                       <td style="padding:9px 12px;white-space:nowrap">${badge}</td>
