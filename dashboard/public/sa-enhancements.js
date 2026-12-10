@@ -7,10 +7,22 @@
 
 (function () {
   const AUTH_TOKEN_KEY = "sa_auth_token_v1";
+  const AUTH_CACHE_KEY = "sa_auth_profile_v1";
   const FILTER_KEY = "sa_shared_filters_v1";
 
+  function loadCachedAuth() {
+    try {
+      const tok = localStorage.getItem(AUTH_TOKEN_KEY);
+      const raw = JSON.parse(localStorage.getItem(AUTH_CACHE_KEY) || "null");
+      if (tok && raw && raw.authenticated && raw.status === "approved" && raw.email) {
+        return { checked: true, ...raw };
+      }
+    } catch {}
+    return { checked: false, authenticated: false, email: "", status: "signed_out", scope: "", label: "" };
+  }
+
   const state = {
-    auth: { checked: false, authenticated: false, email: "", status: "signed_out", scope: "", label: "" },
+    auth: loadCachedAuth(),
     workspace: null,
     routePlan: null,
     controllersGrouped: [], // [{ name, regions: ['R1'], telegram_id }]
@@ -69,11 +81,27 @@
   // 1. AUTH GATE (Email + 6-digit Verify Code + Telegram Approve_View_Page)
   // =========================================================================
   async function checkAuth() {
+    const token = localStorage.getItem(AUTH_TOKEN_KEY) || "";
+    if (!token) {
+      localStorage.removeItem(AUTH_CACHE_KEY);
+      state.auth = { checked: true, authenticated: false, status: "signed_out", email: "", scope: "" };
+      renderAuthOverlay();
+      return;
+    }
     try {
       const data = await apiJson("/api/auth/me");
       state.auth = { checked: true, ...data };
+      if (data.authenticated && data.status === "approved") {
+        localStorage.setItem(AUTH_CACHE_KEY, JSON.stringify(data));
+      } else if (!data.authenticated || data.status === "denied") {
+        localStorage.removeItem(AUTH_CACHE_KEY);
+        if (!data.authenticated) localStorage.removeItem(AUTH_TOKEN_KEY);
+      }
     } catch {
-      state.auth = { checked: true, authenticated: false, status: "signed_out", email: "", scope: "" };
+      // Keep cached approved session on transient network/500 errors so refresh never logs you out
+      if (!state.auth.authenticated || state.auth.status !== "approved") {
+        state.auth = { checked: true, authenticated: false, status: "signed_out", email: "", scope: "" };
+      }
     }
     renderAuthOverlay();
     renderSidebarItems();
@@ -178,6 +206,8 @@
   async function doLogout() {
     try { await apiJson("/api/auth/logout", { method: "POST" }); } catch {}
     localStorage.removeItem(AUTH_TOKEN_KEY);
+    localStorage.removeItem(AUTH_CACHE_KEY);
+    state.auth = { checked: true, authenticated: false, status: "signed_out", email: "", scope: "" };
     const el = document.getElementById("sa-auth-gate");
     if (el) el.dataset.rendered = "";
     await checkAuth();
