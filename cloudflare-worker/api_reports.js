@@ -729,13 +729,22 @@ export async function handleLiveMap(db, day, fromDate, toDate, env = null) {
     const dayNum = String(Number(String(p.at || "").slice(8, 10)) || "");
     const dayPlan = empPlan?.days?.[dayNum] || null;
     const plannedCommunes = Array.isArray(dayPlan?.c) ? dayPlan.c : [];
-    const actualComm = String(p.commune || "").trim().toLowerCase();
+    const normComBase = (s) =>
+      String(s || "")
+        .trim()
+        .toLowerCase()
+        .replace(/\b(ti\s*(muoy|pir|bei|buon|pram|prammuoy)|[1-9])\b/g, "")
+        .replace(/[^a-z0-9]+/g, "");
+    const actualComm = normComBase(p.commune);
     const wrongPlan = Boolean(
       dayPlan &&
         !dayPlan.off &&
         plannedCommunes.length > 0 &&
         actualComm &&
-        !plannedCommunes.some((c) => String(c || "").trim().toLowerCase() === actualComm)
+        !plannedCommunes.some((c) => {
+          const pc = normComBase(c);
+          return pc === actualComm || (pc.length >= 4 && actualComm.length >= 4 && (pc.includes(actualComm) || actualComm.includes(pc)));
+        })
     );
 
     return {

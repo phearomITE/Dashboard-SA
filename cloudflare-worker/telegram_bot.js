@@ -920,7 +920,18 @@ export async function handleTelegramWebhook(request, db, env) {
           const dayNum = String(Number(todayKey.slice(8, 10)));
           const dayPlan = empPlan?.days?.[dayNum];
           const plannedComs = Array.isArray(dayPlan?.c) ? dayPlan.c : [];
-          if (dayPlan && !dayPlan.off && plannedComs.length > 0 && !plannedComs.some((c) => c.toLowerCase() === comm.toLowerCase())) {
+          const normComBase = (s) =>
+            String(s || "")
+              .trim()
+              .toLowerCase()
+              .replace(/\b(ti\s*(muoy|pir|bei|buon|pram|prammuoy)|[1-9])\b/g, "")
+              .replace(/[^a-z0-9]+/g, "");
+          const actBase = normComBase(comm);
+          const isMatchedCom = plannedComs.some((c) => {
+            const pc = normComBase(c);
+            return pc === actBase || (pc.length >= 4 && actBase.length >= 4 && (pc.includes(actBase) || actBase.includes(pc)));
+          });
+          if (dayPlan && !dayPlan.off && plannedComs.length > 0 && actBase && !isMatchedCom) {
             const wpKey = `${todayKey}:${tid}:${comm.toLowerCase()}`;
             if (!MEM_WRONG_PLAN_SENT.has(wpKey)) {
               if (MEM_WRONG_PLAN_SENT.size > 3000) MEM_WRONG_PLAN_SENT.clear();
