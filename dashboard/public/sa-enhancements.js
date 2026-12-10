@@ -425,8 +425,8 @@
                   <td style="padding:9px 12px;font-weight:600">${esc(r.name)}</td>
                   <td style="padding:9px 12px">${esc(r.region)}</td>
                   <td style="padding:9px 12px">${esc(r.dealer)}</td>
-                  <td style="padding:9px 12px;max-width:420px">${esc(r.raw)}</td>
-                  <td style="padding:9px 12px;color:#0f766e;font-weight:500">${esc(r.communes || (r.off ? "—" : "Dealer Area"))}</td>
+                  <td style="padding:9px 12px;max-width:380px;white-space:normal;word-break:break-word;overflow-wrap:anywhere;line-height:1.45">${esc(r.raw)}</td>
+                  <td style="padding:9px 12px;max-width:240px;white-space:normal;word-break:break-word;overflow-wrap:anywhere;line-height:1.45;color:#0f766e;font-weight:500">${esc(r.communes || (r.off ? "—" : "Dealer Area"))}</td>
                   <td style="padding:9px 12px"><span style="padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:${r.off ? "#f1f5f9" : "#dcfce7"};color:${r.off ? "#64748b" : "#166534"}">${r.off ? "Day Off" : "Planned"}</span></td>
                 </tr>`).join("") : `<tr><td colspan="7" style="padding:24px;text-align:center;color:#64748b">No SA plans match your filters.</td></tr>`}
             </tbody>
@@ -464,6 +464,7 @@
     const sf = getSharedFilters();
     let day = sf.fromDate || todayICT();
     let q = "";
+    let activeTab = "wrong"; // "sas" | "all" | "on" | "wrong" | "noplan"
     page.innerHTML = `<div style="padding:30px;color:#64748b">Loading ${esc(ctrl.name)} Wrong Plan Alerts…</div>`;
 
     async function loadAndDraw() {
@@ -476,20 +477,124 @@
       const regSet = new Set(ctrl.regions.map((r) => r.toUpperCase()));
       const events = (lm.events || []).filter((e) => regSet.has(String(e.region || "").toUpperCase()));
       const wrongEvents = events.filter((e) => e.wrong_plan);
-      const onPlanCount = events.filter((e) => e.planned_route && !e.wrong_plan).length;
-      const checkedSas = new Set(events.map((e) => e.employee_id)).size;
-      const totalSas = (state.workspace?.roster || []).filter((r) => regSet.has(String(r.region || "").toUpperCase())).length;
+      const onPlanEvents = events.filter((e) => e.planned_route && !e.wrong_plan);
+      const noPlanEvents = events.filter((e) => !e.planned_route && !e.wrong_plan);
+      const checkedMap = new Map();
+      for (const e of events) {
+        const k = String(e.employee_id || "");
+        if (!checkedMap.has(k)) checkedMap.set(k, { count: 0, first: e.at, last: e.at, dealer: e.dealer, region: e.region });
+        const st = checkedMap.get(k);
+        st.count++;
+        if (e.at < st.first) st.first = e.at;
+        if (e.at > st.last) st.last = e.at;
+      }
+      const ctrlRoster = (state.workspace?.roster || []).filter((r) => regSet.has(String(r.region || "").toUpperCase()));
+      const checkedSas = checkedMap.size;
+      const totalSas = ctrlRoster.length;
 
       function drawTable() {
         const term = q.trim().toLowerCase();
-        const filteredWrong = wrongEvents.filter(
-          (e) => !term || [e.name, e.dealer, e.commune, e.district, e.planned_route].some((v) => String(v || "").toLowerCase().includes(term))
+        const cardStyle = (tab, accent = "#0f766e", bg = "#fff", border = "#e2e8f0") =>
+          `text-align:left;cursor:pointer;background:${activeTab === tab ? (tab === "wrong" ? "#fef2f2" : "#f0fdf4") : bg};border:${activeTab === tab ? "2px solid " + accent : "1px solid " + border};border-radius:10px;padding:10px 14px;transition:all .15s`;
+
+        const activeEvents =
+          activeTab === "all"
+            ? events
+            : activeTab === "on"
+            ? onPlanEvents
+            : activeTab === "noplan"
+            ? noPlanEvents
+            : wrongEvents;
+
+        const filteredEvents = activeEvents.filter(
+          (e) => !term || [e.name, e.dealer, e.commune, e.district, e.planned_route, (e.planned_communes || []).join(" ")].some((v) => String(v || "").toLowerCase().includes(term))
         );
+
+        const filteredSas = ctrlRoster.filter(
+          (r) => !term || [r.name, r.dealer, r.region, r.employee_id, r.telegram_id].some((v) => String(v || "").toLowerCase().includes(term))
+        );
+
+        const tabTitle =
+          activeTab === "sas"
+            ? `👥 SAs in ${ctrl.regions.join(", ")} (${filteredSas.length})`
+            : activeTab === "all"
+            ? `📍 All Check-Ins (${filteredEvents.length})`
+            : activeTab === "on"
+            ? `✅ On Plan Check-Ins (${filteredEvents.length})`
+            : activeTab === "noplan"
+            ? `⚪ No Plan Check-Ins (${filteredEvents.length})`
+            : `🚨 Wrong Plan Check-In Alerts (${filteredEvents.length})`;
+
+        const wrapCell = "padding:9px 12px;max-width:320px;white-space:normal;word-break:break-word;overflow-wrap:anywhere;line-height:1.45";
+
+        const tableHtml =
+          activeTab === "sas"
+            ? `<table style="width:100%;border-collapse:collapse;font-size:13px">
+                <thead>
+                  <tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0;text-align:left">
+                    <th style="padding:10px 12px">SA Name</th>
+                    <th style="padding:10px 12px">Emp ID</th>
+                    <th style="padding:10px 12px">Region / Dealer</th>
+                    <th style="padding:10px 12px">Status</th>
+                    <th style="padding:10px 12px">Visits</th>
+                    <th style="padding:10px 12px">First / Latest</th>
+                    <th style="padding:10px 12px">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filteredSas.map((r) => {
+                    const st = checkedMap.get(String(r.telegram_id || ""));
+                    return `<tr style="border-bottom:1px solid #f1f5f9">
+                      <td style="padding:9px 12px;font-weight:600">${esc(r.name)}</td>
+                      <td style="padding:9px 12px;font-family:monospace">${esc(r.employee_id || "—")}</td>
+                      <td style="padding:9px 12px">${esc(r.region)} / ${esc(r.dealer)}</td>
+                      <td style="padding:9px 12px"><span style="padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:${st ? "#dcfce7" : "#fee2e2"};color:${st ? "#166534" : "#991b1b"}">${st ? "Checked In" : "Not Checked In"}</span></td>
+                      <td style="padding:9px 12px;font-weight:700">${st ? st.count : 0}</td>
+                      <td style="padding:9px 12px">${st ? `${esc(String(st.first).slice(11, 16))} – ${esc(String(st.last).slice(11, 16))}` : "—"}</td>
+                      <td style="padding:9px 12px"><button class="sa-goto-map" data-reg="${esc(r.region)}" data-dlr="${esc(r.dealer)}" style="background:#0f766e;color:#fff;border:none;border-radius:6px;padding:4px 9px;font-size:12px;cursor:pointer">Live Map ↗</button></td>
+                    </tr>`;
+                  }).join("")}
+                </tbody>
+              </table>`
+            : `<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:auto">
+                <thead>
+                  <tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0;text-align:left">
+                    <th style="padding:10px 12px">SA Name</th>
+                    <th style="padding:10px 12px">Region / Dealer</th>
+                    <th style="padding:10px 12px">Time</th>
+                    <th style="padding:10px 12px">Actual GPS Commune</th>
+                    <th style="padding:10px 12px">Planned Villages (ភូមិ)</th>
+                    <th style="padding:10px 12px">Converted Commune(s)</th>
+                    <th style="padding:10px 12px">Plan Status</th>
+                    <th style="padding:10px 12px">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filteredEvents.length ? filteredEvents.map((e) => {
+                    const badge = e.wrong_plan
+                      ? `<span style="padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:#fee2e2;color:#991b1b">Wrong Plan</span>`
+                      : e.planned_route
+                      ? `<span style="padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:#dcfce7;color:#166534">On Plan</span>`
+                      : `<span style="padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:#f1f5f9;color:#475569">No Plan</span>`;
+                    return `<tr style="border-bottom:1px solid #f1f5f9">
+                      <td style="${wrapCell};max-width:190px;font-weight:600">${esc(e.name)}</td>
+                      <td style="padding:9px 12px;white-space:nowrap">${esc(e.region)} / ${esc(e.dealer)}</td>
+                      <td style="padding:9px 12px;white-space:nowrap">${esc(String(e.at || "").slice(11, 16))}</td>
+                      <td style="${wrapCell};max-width:180px;color:${e.wrong_plan ? "#dc2626" : "#0f172a"};font-weight:600">${esc([e.commune, e.district].filter(Boolean).join(", ") || "—")}</td>
+                      <td style="${wrapCell}">${esc((e.planned_route || "—").slice(0, 110))}</td>
+                      <td style="${wrapCell};max-width:210px;color:#0f766e">${esc((e.planned_communes || []).join(", ") || (e.planned_route ? "Dealer Area" : "—"))}</td>
+                      <td style="padding:9px 12px;white-space:nowrap">${badge}</td>
+                      <td style="padding:9px 12px;white-space:nowrap"><button class="sa-goto-map" data-reg="${esc(e.region)}" data-dlr="${esc(e.dealer)}" style="background:#0f766e;color:#fff;border:none;border-radius:6px;padding:4px 9px;font-size:12px;cursor:pointer">Live Map ↗</button></td>
+                    </tr>`;
+                  }).join("") : `<tr><td colspan="8" style="padding:24px;text-align:center;color:#047857">No records found for this filter.</td></tr>`}
+                </tbody>
+              </table>`;
+
         page.innerHTML = `
           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:14px">
             <div>
               <h1 style="margin:0;font-size:22px;color:#0f172a">Controller · ${esc(ctrl.name)} (${esc(ctrl.regions.join(", "))})</h1>
-              <div style="font-size:12px;color:#64748b">Live Wrong Plan Alert Monitor & Regional Coverage</div>
+              <div style="font-size:12px;color:#64748b">Click any KPI card below to filter · Total (${events.length}) = On Plan (${onPlanEvents.length}) + Wrong Plan (${wrongEvents.length}) + No Plan (${noPlanEvents.length})</div>
             </div>
             <div style="display:flex;gap:8px;align-items:center">
               <input id="sa-c-day" type="date" value="${esc(day)}" style="padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px" />
@@ -497,42 +602,22 @@
             </div>
           </div>
 
-          <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px">
-            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px"><div style="font-size:11px;color:#64748b">Total SA / Checked In</div><div style="font-size:20px;font-weight:700">${totalSas} <span style="font-size:14px;color:#047857">/ ${checkedSas}</span></div></div>
-            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px"><div style="font-size:11px;color:#64748b">Total Check-Ins</div><div style="font-size:20px;font-weight:700">${events.length}</div></div>
-            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px"><div style="font-size:11px;color:#64748b">On Plan Check-Ins</div><div style="font-size:20px;font-weight:700;color:#047857">${onPlanCount}</div></div>
-            <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:10px 14px"><div style="font-size:11px;color:#991b1b;font-weight:600">🚨 Wrong Plan Alerts</div><div style="font-size:20px;font-weight:800;color:#dc2626">${wrongEvents.length}</div></div>
+          <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:14px">
+            <button type="button" class="sa-c-tab" data-tab="sas" style="${cardStyle("sas")}"><div style="font-size:11px;color:#64748b">Total SA / Checked In ↗</div><div style="font-size:20px;font-weight:700">${totalSas} <span style="font-size:14px;color:#047857">/ ${checkedSas}</span></div></button>
+            <button type="button" class="sa-c-tab" data-tab="all" style="${cardStyle("all")}"><div style="font-size:11px;color:#64748b">Total Check-Ins ↗</div><div style="font-size:20px;font-weight:700">${events.length}</div></button>
+            <button type="button" class="sa-c-tab" data-tab="on" style="${cardStyle("on", "#047857")}"><div style="font-size:11px;color:#64748b">On Plan Check-Ins ↗</div><div style="font-size:20px;font-weight:700;color:#047857">${onPlanEvents.length}</div></button>
+            <button type="button" class="sa-c-tab" data-tab="wrong" style="${cardStyle("wrong", "#dc2626", "#fef2f2", "#fecaca")}"><div style="font-size:11px;color:#991b1b;font-weight:600">🚨 Wrong Plan Alerts ↗</div><div style="font-size:20px;font-weight:800;color:#dc2626">${wrongEvents.length}</div></button>
+            <button type="button" class="sa-c-tab" data-tab="noplan" style="${cardStyle("noplan", "#475569")}"><div style="font-size:11px;color:#64748b">No Plan Check-Ins ↗</div><div style="font-size:20px;font-weight:700;color:#475569">${noPlanEvents.length}</div></button>
           </div>
 
           <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:auto">
-            <div style="padding:12px 14px;border-bottom:1px solid #e2e8f0;font-weight:700;color:#991b1b">🚨 Wrong Plan Check-In Alerts (${filteredWrong.length})</div>
-            <table style="width:100%;border-collapse:collapse;font-size:13px">
-              <thead>
-                <tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0;text-align:left">
-                  <th style="padding:10px 12px">SA Name</th>
-                  <th style="padding:10px 12px">Region / Dealer</th>
-                  <th style="padding:10px 12px">Time</th>
-                  <th style="padding:10px 12px">Actual GPS Commune</th>
-                  <th style="padding:10px 12px">Planned Villages (ភូមិ)</th>
-                  <th style="padding:10px 12px">Converted Commune(s)</th>
-                  <th style="padding:10px 12px">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${filteredWrong.length ? filteredWrong.map((e) => `
-                  <tr style="border-bottom:1px solid #f1f5f9">
-                    <td style="padding:9px 12px;font-weight:600">${esc(e.name)}</td>
-                    <td style="padding:9px 12px">${esc(e.region)} / ${esc(e.dealer)}</td>
-                    <td style="padding:9px 12px;white-space:nowrap">${esc(String(e.at || "").slice(11, 16))}</td>
-                    <td style="padding:9px 12px;color:#dc2626;font-weight:600">${esc([e.commune, e.district].filter(Boolean).join(", ") || "—")}</td>
-                    <td style="padding:9px 12px;max-width:300px">${esc((e.planned_route || "—").slice(0, 70))}</td>
-                    <td style="padding:9px 12px;color:#0f766e">${esc((e.planned_communes || []).join(", ") || "—")}</td>
-                    <td style="padding:9px 12px"><button class="sa-goto-map" data-reg="${esc(e.region)}" data-dlr="${esc(e.dealer)}" style="background:#0f766e;color:#fff;border:none;border-radius:6px;padding:4px 9px;font-size:12px;cursor:pointer">Live Map ↗</button></td>
-                  </tr>`).join("") : `<tr><td colspan="7" style="padding:24px;text-align:center;color:#047857">✅ No Wrong Plan alerts for ${esc(ctrl.name)} on ${esc(day)}.</td></tr>`}
-              </tbody>
-            </table>
+            <div style="padding:12px 14px;border-bottom:1px solid #e2e8f0;font-weight:700;color:${activeTab === "wrong" ? "#991b1b" : "#0f172a"}">${esc(tabTitle)}</div>
+            ${tableHtml}
           </div>`;
 
+        page.querySelectorAll(".sa-c-tab").forEach((btn) => {
+          btn.onclick = () => { activeTab = btn.dataset.tab; drawTable(); };
+        });
         page.querySelector("#sa-c-day").onchange = (ev) => { day = ev.target.value; setSharedFilters({ fromDate: day, toDate: day }); loadAndDraw(); };
         page.querySelector("#sa-c-q").oninput = (ev) => { q = ev.target.value; drawTable(); };
         page.querySelectorAll(".sa-goto-map").forEach((btn) => {
