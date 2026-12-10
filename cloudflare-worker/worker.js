@@ -290,7 +290,7 @@ export default {
 
       // 3. Dashboard API Routes (100% Cloudflare D1 + 60s Edge Cache for instant page switching)
       if (path.startsWith("/api/auth/")) {
-        const authResp = await handleAuthRoutes(request, url, env);
+        const authResp = await handleAuthRoutes(request, url, db, env);
         if (authResp) return authResp;
       }
       if (path === "/api/route-plan" && method === "GET") {

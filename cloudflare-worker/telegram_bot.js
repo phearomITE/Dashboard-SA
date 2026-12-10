@@ -731,7 +731,7 @@ export async function handleTelegramWebhook(request, db, env) {
   }
   const update = await request.json().catch(() => null);
   if (update?.callback_query) {
-    await handleApproveCallback(update.callback_query, env);
+    await handleApproveCallback(update.callback_query, db, env);
     return new Response("ok");
   }
   const msg = update?.message || update?.edited_message;

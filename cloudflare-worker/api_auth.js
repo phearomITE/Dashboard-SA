@@ -49,7 +49,62 @@ function normEmail(raw) {
   return String(raw || "").trim().toLowerCase();
 }
 
-export async function handleAuthRoutes(request, url, env) {
+const MEM_PERM = new Map();
+let AUTH_TABLE_READY = false;
+
+async function ensureAuthTable(db) {
+  if (!db || AUTH_TABLE_READY) return;
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS dashboard_auth_perms (
+         email TEXT PRIMARY KEY,
+         status TEXT NOT NULL,
+         code TEXT,
+         scope TEXT,
+         label TEXT,
+         updated_by TEXT,
+         updated_at TEXT
+       )`
+    )
+    .run()
+    .catch(() => {});
+  AUTH_TABLE_READY = true;
+}
+
+async function readPerm(db, env, email) {
+  if (db) {
+    await ensureAuthTable(db);
+    const row = await db
+      .prepare(`SELECT status, code, scope, label, updated_by, updated_at FROM dashboard_auth_perms WHERE email = ? LIMIT 1`)
+      .bind(email)
+      .first()
+      .catch(() => null);
+    if (row) return row;
+  }
+  const mem = MEM_PERM.get(email);
+  if (mem) return mem;
+  return (await env?.ASSETS_KV?.get(`_auth_perm:${email}`, "json").catch(() => null)) || null;
+}
+
+async function writePerm(db, env, email, perm) {
+  MEM_PERM.set(email, perm);
+  if (db) {
+    await ensureAuthTable(db);
+    await db
+      .prepare(
+        `INSERT OR REPLACE INTO dashboard_auth_perms (email, status, code, scope, label, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(email, perm.status, perm.code || "", perm.scope || "", perm.label || "", perm.updated_by || "", perm.updated_at || "")
+      .run()
+      .catch(() => {});
+  }
+  if (env?.ASSETS_KV) {
+    await env.ASSETS_KV.put(`_auth_perm:${email}`, JSON.stringify(perm), { expirationTtl: 86400 * 365 }).catch(() => {});
+  }
+}
+
+export async function handleAuthRoutes(request, url, db, env) {
   const path = url.pathname;
   const method = request.method;
   if (!env?.ASSETS_KV) return jsonResponse({ ok: false, error: "KV unavailable" }, 503);
@@ -64,7 +119,7 @@ export async function handleAuthRoutes(request, url, env) {
 
     const nowIso = formatLocalISO();
     const token = randomHex(32);
-    const existingPerm = await env.ASSETS_KV.get(`_auth_perm:${email}`, "json").catch(() => null);
+    const existingPerm = await readPerm(db, env, email);
     await env.ASSETS_KV.put(`_auth_sess:${token}`, JSON.stringify({ email, created_at: nowIso }), { expirationTtl: 86400 * 30 });
 
     // Send Telegram approval card if pending (or if user explicitly requests approval)
@@ -120,7 +175,7 @@ export async function handleAuthRoutes(request, url, env) {
       env.ASSETS_KV.put(`_auth_sess:${token}`, JSON.stringify({ email, created_at: nowIso }), { expirationTtl: 86400 * 30 }),
       env.ASSETS_KV.delete(`_auth_code:${email}`).catch(() => {}),
     ]);
-    const perm = (await env.ASSETS_KV.get(`_auth_perm:${email}`, "json").catch(() => null)) || { status: "pending", scope: "" };
+    const perm = (await readPerm(db, env, email)) || { status: "pending", scope: "" };
     return jsonResponse({
       ok: true,
       token,
@@ -137,7 +192,7 @@ export async function handleAuthRoutes(request, url, env) {
     if (!token) return jsonResponse({ authenticated: false, status: "signed_out" });
     const sess = await env.ASSETS_KV.get(`_auth_sess:${token}`, "json").catch(() => null);
     if (!sess?.email) return jsonResponse({ authenticated: false, status: "signed_out" });
-    const perm = (await env.ASSETS_KV.get(`_auth_perm:${sess.email}`, "json").catch(() => null)) || { status: "pending", scope: "" };
+    const perm = (await readPerm(db, env, sess.email)) || { status: "pending", scope: "" };
     return jsonResponse({
       authenticated: true,
       email: sess.email,
@@ -158,7 +213,7 @@ export async function handleAuthRoutes(request, url, env) {
   return null;
 }
 
-export async function handleApproveCallback(cb, env) {
+export async function handleApproveCallback(cb, db, env) {
   const data = String(cb?.data || "");
   if (!data.startsWith("apv|")) return false;
   const parts = data.split("|");
@@ -185,7 +240,7 @@ export async function handleApproveCallback(cb, env) {
     statusText = `📌 ✅ Allowed — ${spec.label}`;
   }
 
-  await env.ASSETS_KV.put(`_auth_perm:${email}`, JSON.stringify(perm), { expirationTtl: 86400 * 365 });
+  await writePerm(db, env, email, perm);
 
   // Edit Telegram message in Approve_View_Page to show live updated status + bullet checkmark
   if (cb.message?.chat?.id && cb.message?.message_id) {
