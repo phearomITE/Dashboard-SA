@@ -1,0 +1,40 @@
+name: Auto Recover Telegram SA History to Cloudflare D1
+
+on:
+  schedule:
+    # Runs daily at 00:15 UTC = 07:15 AM Cambodia Time (ICT), right after Cloudflare D1 daily reset
+    - cron: "15 0 * * *"
+  workflow_dispatch:
+    inputs:
+      window:
+        description: "Optional custom window YYYY-MM-DD,HH:MM,HH:MM (leave blank for full yesterday)"
+        required: false
+        default: ""
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Telethon & python-dotenv
+        run: pip install telethon python-dotenv
+
+      - name: Run Telethon History Recovery -> Cloudflare D1
+        env:
+          TELETHON_API_ID: ${{ secrets.TELETHON_API_ID }}
+          TELETHON_API_HASH: ${{ secrets.TELETHON_API_HASH }}
+          TELETHON_STRING_SESSION: ${{ secrets.TELETHON_STRING_SESSION }}
+          SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
+        run: |
+          if [ -n "${{ github.event.inputs.window }}" ]; then
+            python scripts/recover_to_cloudflare_d1.py --window "${{ github.event.inputs.window }}"
+          else
+            python scripts/recover_to_cloudflare_d1.py --yesterday
+          fi

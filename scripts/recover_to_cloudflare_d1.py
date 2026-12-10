@@ -23,25 +23,27 @@ GROUP_RE = re.compile(r"^R[1-8][\s_-]*SA[\s_-]*[A-Z0-9]{3,5}", re.I)
 
 
 def load_geo_grid():
-    """Load local kh_villages.json + Location_All.xlsx for instant local Province/District/Commune resolution."""
-    import openpyxl
-
+    """Load local kh_villages.json + Location_All.xlsx if present (optional in cloud CI)."""
     com_info = {}
-    wb = openpyxl.load_workbook(ROOT / "private-data/Location_All.xlsx", read_only=True)
-    ws = wb.active
-    for i, r in enumerate(ws.iter_rows(values_only=True)):
-        if i == 0:
-            continue
-        com_en = str(r[8] or "").strip()
-        if com_en:
-            com_info[com_en.lower()] = (str(r[2] or "").strip(), str(r[5] or "").strip(), com_en)
-    wb.close()
-
-    rows = json.loads((ROOT / "private-data/kh_villages.json").read_text(encoding="utf-8"))
     grid = {}
-    for v in rows:
-        k = (math.floor(v[0] * 10), math.floor(v[1] * 10))
-        grid.setdefault(k, []).append(v)
+    loc_xlsx = ROOT / "private-data/Location_All.xlsx"
+    vil_json = ROOT / "private-data/kh_villages.json"
+    if loc_xlsx.exists():
+        import openpyxl
+        wb = openpyxl.load_workbook(loc_xlsx, read_only=True)
+        ws = wb.active
+        for i, r in enumerate(ws.iter_rows(values_only=True)):
+            if i == 0:
+                continue
+            com_en = str(r[8] or "").strip()
+            if com_en:
+                com_info[com_en.lower()] = (str(r[2] or "").strip(), str(r[5] or "").strip(), com_en)
+        wb.close()
+    if vil_json.exists():
+        rows = json.loads(vil_json.read_text(encoding="utf-8"))
+        for v in rows:
+            k = (math.floor(v[0] * 10), math.floor(v[1] * 10))
+            grid.setdefault(k, []).append(v)
     return grid, com_info
 
 
@@ -207,8 +209,8 @@ async def scrape_history(dates_windows):
 
 
 def push_to_d1(pins, reports):
-    url = "https://dashboard-sa.dashboard-sa-kh.workers.dev/cf-d1-sync"
-    secret = "824a91942c27b27cd7982c1944e8a968dba5e058bf51c7a6"
+    url = os.environ.get("CF_D1_SYNC_URL", "https://dashboard-sa.dashboard-sa-kh.workers.dev/cf-d1-sync")
+    secret = os.environ.get("SYNC_SECRET", "824a91942c27b27cd7982c1944e8a968dba5e058bf51c7a6")
     stmts = []
     for p in pins:
         stmts.append({
@@ -254,19 +256,28 @@ def push_to_d1(pins, reports):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--window", action="append", help="YYYY-MM-DD,HH:MM,HH:MM", default=[])
+    ap.add_argument("--yesterday", action="store_true", help="Recover full yesterday (06:00-23:59 ICT)")
     ap.add_argument("--push-only", default="", help="Path to saved JSON to push to D1 without re-scraping")
     args = ap.parse_args()
 
-    out_file = ROOT / "private-data/recovered_2026-12-09_10.json"
+    out_dir = ROOT / "private-data"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_file = out_dir / "recovered_latest.json"
     if args.push_only:
         data = json.loads(Path(args.push_only).read_text(encoding="utf-8"))
         pins, reports = data["pins"], data["reports"]
         print(f"Loaded {len(pins)} pins, {len(reports)} reports from {args.push_only}")
     else:
         wins = []
-        for w in args.window or ["2026-12-09,13:30,23:59", "2026-12-10,14:00,23:59"]:
+        if args.yesterday:
+            yday = (datetime.now(ICT) - timedelta(days=1)).strftime("%Y-%m-%d")
+            wins.append((yday, "06:00", "23:59"))
+        for w in args.window:
             parts = w.split(",")
             wins.append((parts[0], parts[1], parts[2]))
+        if not wins:
+            yday = (datetime.now(ICT) - timedelta(days=1)).strftime("%Y-%m-%d")
+            wins.append((yday, "06:00", "23:59"))
         pins, reports = asyncio.run(scrape_history(wins))
         out_file.write_text(json.dumps({"pins": pins, "reports": reports}, ensure_ascii=False), encoding="utf-8")
         print(f"SAVED {len(pins)} pins + {len(reports)} reports to {out_file}")

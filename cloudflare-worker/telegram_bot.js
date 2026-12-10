@@ -59,6 +59,66 @@ async function getTgRoutePlan(env, ym) {
   return data || null;
 }
 
+async function enqueueKvFallback(env, kind, rec) {
+  if (!env?.ASSETS_KV) return;
+  const rand = Math.floor(Math.random() * 1e6).toString(36);
+  const key = `_d1_q:${kind}:${Date.now()}:${rand}`;
+  await env.ASSETS_KV.put(key, JSON.stringify(rec), { expirationTtl: 86400 * 7 }).catch(() => {});
+}
+
+async function replayKvQueueToD1(db, env) {
+  if (!env?.ASSETS_KV || !db) return 0;
+  try {
+    const listed = await env.ASSETS_KV.list({ prefix: "_d1_q:", limit: 40 });
+    const keys = listed?.keys || [];
+    if (!keys.length) return 0;
+    let replayed = 0;
+    for (const k of keys) {
+      const rec = await env.ASSETS_KV.get(k.name, "json").catch(() => null);
+      if (!rec) {
+        await env.ASSETS_KV.delete(k.name).catch(() => {});
+        continue;
+      }
+      if (k.name.startsWith("_d1_q:pin:")) {
+        await db
+          .prepare(
+            `INSERT INTO pin_history
+             (telegram_user_id, group_id, group_name, name, username, lat, lon, map_link, pinned_at, event_at, outlet_name, reported_employee_id, telegram_update_id, region, dealer, province, district, commune, geo_checked, leg_km, window_start, window_end)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?
+             WHERE NOT EXISTS (SELECT 1 FROM pin_history WHERE group_id = ? AND telegram_user_id = ? AND pinned_at = ?)`
+          )
+          .bind(
+            rec.tid, rec.gid, rec.gname, rec.fullName, rec.uname, rec.lat, rec.lon, rec.map_link,
+            rec.nowIso, rec.nowIso, rec.outlet_name, rec.reported_emp, rec.updateId,
+            rec.region, rec.dealer, rec.prov, rec.dist, rec.comm, rec.legKm || 0.01,
+            rec.winStart, rec.winEnd, rec.gid, rec.tid, rec.nowIso
+          )
+          .run();
+      } else if (k.name.startsWith("_d1_q:rep:")) {
+        await db
+          .prepare(
+            `INSERT INTO sale_photo_reports
+             (telegram_user_id, group_id, group_name, name, username, caption, media_group_id, reply_lat, reply_lon, reply_map_link, telegram_message_id, replied_message_id, submitted_at, window_start, window_end)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+             WHERE NOT EXISTS (SELECT 1 FROM sale_photo_reports WHERE group_id = ? AND telegram_user_id = ? AND telegram_message_id = ?)`
+          )
+          .bind(
+            rec.tid, rec.gid, rec.gname, rec.fullName, rec.uname, rec.caption, rec.mgid,
+            rec.rLat, rec.rLon, rec.map_link, rec.msgIdNum, rec.replyId,
+            rec.nowIso, rec.winStart, rec.winEnd, rec.gid, rec.tid, rec.msgIdNum
+          )
+          .run();
+      }
+      await env.ASSETS_KV.delete(k.name).catch(() => {});
+      replayed += 1;
+    }
+    return replayed;
+  } catch {
+    // D1 still locked — leave items safely in KV for next 5-min cron tick
+    return 0;
+  }
+}
+
 function capMap(m, max = 3000) {
   if (m.size > max) m.clear();
 }
@@ -789,7 +849,17 @@ export async function handleTelegramWebhook(request, db, env) {
   const fullName = [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" ").trim() || msg.from.username || String(tid);
   const uname = msg.from.username || null;
 
-  const { saUserId, region, dealer } = await ensureGroupAndUser(db, env, msg.chat, msg.from, nowIso);
+  let saUserId = null;
+  let region = regionFromGroup(gname) || "";
+  let dealer = normalizeDealerCode("", gname) || "";
+  try {
+    const gu = await ensureGroupAndUser(db, env, msg.chat, msg.from, nowIso);
+    saUserId = gu.saUserId;
+    region = gu.region || region;
+    dealer = gu.dealer || dealer;
+  } catch {
+    // D1 quota/transient error — continue so KV Auto-Queue still captures pins & reports!
+  }
   const sameReply = Boolean(replied && Number(replied.from?.id) === tid);
 
   // 1. Photo or text sale form
@@ -819,31 +889,40 @@ export async function handleTelegramWebhook(request, db, env) {
         await db.prepare(`UPDATE sale_photo_reports SET caption = ? WHERE id = ?`).bind(text, existing.id).run();
       }
     } else {
-      const insRep = await db
-        .prepare(
-          `INSERT INTO sale_photo_reports
-           (sa_user_id, telegram_user_id, group_id, group_name, name, username, caption, media_group_id, reply_lat, reply_lon, reply_map_link, telegram_message_id, replied_message_id, submitted_at, window_start, window_end)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .bind(
-          saUserId,
-          tid,
-          gid,
-          gname,
-          fullName,
-          uname,
-          text || null,
-          msg.media_group_id || null,
-          rLat,
-          rLon,
-          rLat !== null && rLon !== null ? `https://maps.google.com/?q=${rLat},${rLon}` : null,
-          msgIdNum,
-          rLoc && replied ? Number(replied.message_id) : null,
-          nowIso,
-          winStart,
-          winEnd
-        )
-        .run();
+      let insRep = null;
+      try {
+        insRep = await db
+          .prepare(
+            `INSERT INTO sale_photo_reports
+             (sa_user_id, telegram_user_id, group_id, group_name, name, username, caption, media_group_id, reply_lat, reply_lon, reply_map_link, telegram_message_id, replied_message_id, submitted_at, window_start, window_end)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            saUserId,
+            tid,
+            gid,
+            gname,
+            fullName,
+            uname,
+            text || null,
+            msg.media_group_id || null,
+            rLat,
+            rLon,
+            rLat !== null && rLon !== null ? `https://maps.google.com/?q=${rLat},${rLon}` : null,
+            msgIdNum,
+            rLoc && replied ? Number(replied.message_id) : null,
+            nowIso,
+            winStart,
+            winEnd
+          )
+          .run();
+      } catch {
+        await enqueueKvFallback(env, "rep", {
+          tid, gid, gname, fullName, uname, caption: text || null, mgid: msg.media_group_id || null,
+          rLat, rLon, map_link: rLat !== null && rLon !== null ? `https://maps.google.com/?q=${rLat},${rLon}` : null,
+          msgIdNum, replyId: rLoc && replied ? Number(replied.message_id) : null, nowIso, winStart, winEnd,
+        });
+      }
       capMap(MEM_TG_MSG, 3000);
       MEM_TG_MSG.set(msgMemKey, insRep?.meta?.last_row_id || true);
       if (albumKey) {
@@ -875,7 +954,8 @@ export async function handleTelegramWebhook(request, db, env) {
         prevPin = await db
           .prepare(`SELECT lat, lon FROM pin_history WHERE pinned_at >= ? AND telegram_user_id = ? AND group_id = ? ORDER BY pinned_at DESC LIMIT 1`)
           .bind(todayStart, tid, gid)
-          .first();
+          .first()
+          .catch(() => null);
       }
       capMap(MEM_PREV_PIN, 2000);
       MEM_PREV_PIN.set(prevMemKey, { lat, lon });
@@ -883,43 +963,54 @@ export async function handleTelegramWebhook(request, db, env) {
       if (prevPin) {
         legKm = Math.max(0.01, Math.round(haversineKm(Number(prevPin.lat), Number(prevPin.lon), lat, lon) * 100) / 100);
       }
-      await db
-        .prepare(
-          `INSERT INTO pin_history
-           (sa_user_id, telegram_user_id, group_id, group_name, name, username, lat, lon, map_link, pinned_at, event_at, outlet_name, reported_employee_id, telegram_update_id, region, dealer, province, district, commune, geo_checked, leg_km, window_start, window_end)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
-        )
-        .bind(
-          saUserId,
-          tid,
-          gid,
-          gname,
-          fullName,
-          uname,
-          lat,
-          lon,
-          `https://maps.google.com/?q=${lat},${lon}`,
-          nowIso,
-          nowIso,
-          details["outlet name"] || null,
-          details.id || null,
-          updateId,
-          region || null,
-          dealer || null,
-          prov || null,
-          dist || null,
-          comm || null,
-          legKm,
-          winStart,
-          winEnd
-        )
-        .run();
+      try {
+        await db
+          .prepare(
+            `INSERT INTO pin_history
+             (sa_user_id, telegram_user_id, group_id, group_name, name, username, lat, lon, map_link, pinned_at, event_at, outlet_name, reported_employee_id, telegram_update_id, region, dealer, province, district, commune, geo_checked, leg_km, window_start, window_end)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+          )
+          .bind(
+            saUserId,
+            tid,
+            gid,
+            gname,
+            fullName,
+            uname,
+            lat,
+            lon,
+            `https://maps.google.com/?q=${lat},${lon}`,
+            nowIso,
+            nowIso,
+            details["outlet name"] || null,
+            details.id || null,
+            updateId,
+            region || null,
+            dealer || null,
+            prov || null,
+            dist || null,
+            comm || null,
+            legKm,
+            winStart,
+            winEnd
+          )
+          .run();
+      } catch {
+        await enqueueKvFallback(env, "pin", {
+          tid, gid, gname, fullName, uname, lat, lon,
+          map_link: `https://maps.google.com/?q=${lat},${lon}`,
+          nowIso, outlet_name: details["outlet name"] || null, reported_emp: details.id || null,
+          updateId, region: region || null, dealer: dealer || null,
+          prov: prov || null, dist: dist || null, comm: comm || null, legKm, winStart, winEnd,
+        });
+      }
       const lastPinUpd = MEM_SA_PIN_UPD.get(`${gid}:${tid}`) || 0;
       if (Date.now() - lastPinUpd >= 300000) {
         await db
           .prepare(`UPDATE sa_users SET lat = ?, lon = ?, "Map_Link" = ?, last_pin_at = ?, updated_at = ? WHERE telegram_user_id = ? AND group_id = ?`)
           .bind(lat, lon, `https://maps.google.com/?q=${lat},${lon}`, nowIso, nowIso, tid, gid)
-          .run();
+          .run()
+          .catch(() => {});
         capMap(MEM_SA_PIN_UPD, 2000);
         MEM_SA_PIN_UPD.set(`${gid}:${tid}`, Date.now());
       }
@@ -1043,6 +1134,7 @@ async function ensureD1Indexes(db, env) {
 
 export async function handleCronScheduled(db, env) {
   await ensureD1Indexes(db, env);
+  await replayKvQueueToD1(db, env);
   const now = localNowDate();
   const today = localTodayStr(now);
   const hour = now.getUTCHours();
