@@ -54,56 +54,50 @@ export async function handleAuthRoutes(request, url, env) {
   const method = request.method;
   if (!env?.ASSETS_KV) return jsonResponse({ ok: false, error: "KV unavailable" }, 503);
 
-  // 1. Request 6-digit verification code + send Telegram Approve_View_Page message
-  if (path === "/api/auth/request-code" && method === "POST") {
+  // 1. Direct Email Sign-In (no 6-digit code) -> creates session & sends Telegram Approve_View_Page buttons if not yet approved
+  if ((path === "/api/auth/signin" || path === "/api/auth/request-code") && method === "POST") {
     const body = await request.json().catch(() => ({}));
     const email = normEmail(body.email);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return jsonResponse({ ok: false, error: "Please enter a valid email address." }, 400);
     }
 
-    const codeNum = (crypto.getRandomValues(new Uint32Array(1))[0] % 900000) + 100000;
-    const code = String(codeNum);
     const nowIso = formatLocalISO();
-    const rid = randomHex(10);
-
-    await Promise.all([
-      env.ASSETS_KV.put(`_auth_code:${email}`, JSON.stringify({ code, created_at: nowIso }), { expirationTtl: 900 }),
-      env.ASSETS_KV.put(`_auth_req:${rid}`, email, { expirationTtl: 86400 * 30 }),
-    ]);
-
+    const token = randomHex(32);
     const existingPerm = await env.ASSETS_KV.get(`_auth_perm:${email}`, "json").catch(() => null);
-    const target = (await env.ASSETS_KV.get("_approve_view_topic", "json").catch(() => null)) || {
-      chat_id: -1004464440125,
-      topic_id: null,
-    };
+    await env.ASSETS_KV.put(`_auth_sess:${token}`, JSON.stringify({ email, created_at: nowIso }), { expirationTtl: 86400 * 30 });
 
-    const statusLine =
-      existingPerm?.status === "approved"
-        ? `📌 ✅ Allowed — ${existingPerm.label || existingPerm.scope}`
-        : existingPerm?.status === "denied"
-        ? `📌 ❌ Denied`
-        : `📌 ⏳ Pending Approval`;
-
-    const msgPayload = {
-      chat_id: target.chat_id,
-      parse_mode: "HTML",
-      disable_web_page_preview: true,
-      text:
-        `🔐 <b>Dashboard-SA Access Request</b>\n` +
-        `📧 Email: <code>${email}</code>\n` +
-        `🔑 Verify Code: <code>${code}</code> <i>(valid 15 min)</i>\n` +
-        `${statusLine}\n\n` +
-        `Tap any button below anytime to approve, change scope, or revoke access:`,
-      reply_markup: buildApprovalKeyboard(rid, existingPerm?.code || ""),
-    };
-    if (target.topic_id) msgPayload.message_thread_id = target.topic_id;
-    await tgApi(env, "sendMessage", msgPayload).catch(() => {});
+    // Send Telegram approval card if pending (or if user explicitly requests approval)
+    if (!existingPerm || existingPerm.status !== "approved") {
+      const rid = randomHex(10);
+      await env.ASSETS_KV.put(`_auth_req:${rid}`, email, { expirationTtl: 86400 * 30 });
+      const target = (await env.ASSETS_KV.get("_approve_view_topic", "json").catch(() => null)) || {
+        chat_id: -1004464440125,
+        topic_id: null,
+      };
+      const statusLine = existingPerm?.status === "denied" ? `📌 ❌ Denied` : `📌 ⏳ Pending Approval`;
+      const msgPayload = {
+        chat_id: target.chat_id,
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        text:
+          `🔐 <b>Dashboard-SA Access Request</b>\n` +
+          `📧 Email: <code>${email}</code>\n` +
+          `${statusLine}\n\n` +
+          `Tap any button below anytime to approve, change scope, or revoke access:`,
+        reply_markup: buildApprovalKeyboard(rid, existingPerm?.code || ""),
+      };
+      if (target.topic_id) msgPayload.message_thread_id = target.topic_id;
+      await tgApi(env, "sendMessage", msgPayload).catch(() => {});
+    }
 
     return jsonResponse({
       ok: true,
+      token,
       email,
-      message: "Verification code sent to Admin (SA_Controll → Approve_View_Page). Ask Admin for your 6-digit code & approval.",
+      status: existingPerm?.status || "pending",
+      scope: existingPerm?.scope || "",
+      label: existingPerm?.label || "",
     });
   }
 

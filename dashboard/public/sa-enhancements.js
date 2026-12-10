@@ -130,62 +130,39 @@
       return;
     }
 
-    // Sign-In Form (Step 1: Email -> Request Code, Step 2: Enter 6-digit Code)
+    // Simple 1-step Email Sign-In Form (no verification code; approval handled in Telegram Approve_View_Page)
     if (el.dataset.rendered === "form") return;
     el.dataset.rendered = "form";
     el.innerHTML = `
       <div style="background:#fff;border-radius:16px;padding:28px 30px;width:min(430px,95vw);box-shadow:0 24px 60px rgba(0,0,0,.22)">
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:16px">
           <div style="width:40px;height:40px;border-radius:10px;background:#0f766e;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:17px">SA</div>
           <div>
             <h2 style="margin:0;font-size:19px;color:#0f172a">Dashboard-SA Sign In</h2>
-            <div style="font-size:12px;color:#64748b">Chip Mong FoodBev · Email & Telegram Approval</div>
+            <div style="font-size:12px;color:#64748b">Chip Mong FoodBev · Telegram Admin Approval</div>
           </div>
         </div>
-        <label style="display:block;font-size:13px;font-weight:600;color:#334155;margin-bottom:5px">Email address</label>
-        <input id="sa-login-email" type="email" placeholder="name@example.com" style="width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #cbd5e1;border-radius:9px;font-size:14px;margin-bottom:10px" />
-        <button id="sa-send-code" type="button" style="width:100%;background:#0f766e;color:#fff;border:none;border-radius:9px;padding:10px 14px;font-size:14px;font-weight:600;cursor:pointer;margin-bottom:14px">Request 6-Digit Verification Code</button>
-        <div id="sa-code-box" style="display:none;border-top:1px solid #e2e8f0;padding-top:14px">
-          <label style="display:block;font-size:13px;font-weight:600;color:#334155;margin-bottom:5px">6-Digit Verification Code</label>
-          <input id="sa-login-code" type="text" inputmode="numeric" maxlength="6" placeholder="123456" style="width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #cbd5e1;border-radius:9px;font-size:16px;letter-spacing:4px;text-align:center;margin-bottom:10px" />
-          <button id="sa-verify-code" type="button" style="width:100%;background:#047857;color:#fff;border:none;border-radius:9px;padding:10px 14px;font-size:14px;font-weight:600;cursor:pointer">Verify & Sign In</button>
-        </div>
+        <form id="sa-login-form">
+          <label style="display:block;font-size:13px;font-weight:600;color:#334155;margin-bottom:5px">Email address</label>
+          <input id="sa-login-email" type="email" required placeholder="name@example.com" style="width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #cbd5e1;border-radius:9px;font-size:14px;margin-bottom:12px" />
+          <button id="sa-signin-btn" type="submit" style="width:100%;background:#0f766e;color:#fff;border:none;border-radius:9px;padding:10px 14px;font-size:14px;font-weight:600;cursor:pointer">Sign In</button>
+        </form>
         <div id="sa-auth-msg" style="margin-top:12px;font-size:13px;color:#475569;min-height:18px"></div>
       </div>`;
 
+    const formEl = el.querySelector("#sa-login-form");
     const emailInput = el.querySelector("#sa-login-email");
-    const codeBox = el.querySelector("#sa-code-box");
-    const codeInput = el.querySelector("#sa-login-code");
     const msgEl = el.querySelector("#sa-auth-msg");
-    const sendBtn = el.querySelector("#sa-send-code");
-    const verBtn = el.querySelector("#sa-verify-code");
+    const signBtn = el.querySelector("#sa-signin-btn");
 
-    sendBtn.onclick = async () => {
+    formEl.onsubmit = async (ev) => {
+      ev.preventDefault();
       const email = emailInput.value.trim();
       if (!email) { msgEl.style.color = "#dc2626"; msgEl.textContent = "Please enter your email address."; return; }
-      sendBtn.disabled = true; sendBtn.textContent = "Sending code…";
+      signBtn.disabled = true; signBtn.textContent = "Signing in…";
       msgEl.textContent = "";
       try {
-        const res = await apiJson("/api/auth/request-code", { method: "POST", body: JSON.stringify({ email }) });
-        codeBox.style.display = "block";
-        msgEl.style.color = "#047857";
-        msgEl.textContent = res.message || "Code sent to Telegram Approve_View_Page.";
-        codeInput.focus();
-      } catch (err) {
-        msgEl.style.color = "#dc2626";
-        msgEl.textContent = err.message;
-      } finally {
-        sendBtn.disabled = false; sendBtn.textContent = "Resend Verification Code";
-      }
-    };
-
-    verBtn.onclick = async () => {
-      const email = emailInput.value.trim();
-      const code = codeInput.value.trim();
-      verBtn.disabled = true; verBtn.textContent = "Verifying…";
-      msgEl.textContent = "";
-      try {
-        const res = await apiJson("/api/auth/verify-code", { method: "POST", body: JSON.stringify({ email, code }) });
+        const res = await apiJson("/api/auth/signin", { method: "POST", body: JSON.stringify({ email }) });
         localStorage.setItem(AUTH_TOKEN_KEY, res.token);
         el.dataset.rendered = "";
         await checkAuth();
@@ -193,7 +170,7 @@
         msgEl.style.color = "#dc2626";
         msgEl.textContent = err.message;
       } finally {
-        verBtn.disabled = false; verBtn.textContent = "Verify & Sign In";
+        signBtn.disabled = false; signBtn.textContent = "Sign In";
       }
     };
   }
