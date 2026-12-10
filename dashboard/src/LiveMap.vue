@@ -96,6 +96,7 @@ const isAutoAlActive=computed(()=>{
 const checkInSaCount=computed(()=>selected.value?(events.value.length?1:0):employees.value.length)
 const alCount=computed(()=>isAutoAlActive.value?Math.max(0,rosterPool.value.length-checkInSaCount.value):rosterPool.value.filter(isOnLeave).length)
 const missSaCount=computed(()=>Math.max(0,rosterPool.value.length-checkInSaCount.value-alCount.value))
+const wrongPlanCount=computed(()=>events.value.filter(p=>p.wrong_plan).length)
 const groupPool=computed(()=>{
   const groups=(s.data?.groups||[]).filter(g=>{
     if(filters.region&&g.region!==filters.region)return false
@@ -335,6 +336,7 @@ function template(){
       <button type="button" class="cov-card cov-clickable" @click="detailSearch='';checkInDetailOpen=true"><strong>{{num(events.length)}}</strong><span>Total Check In · Detail ↗</span></button>
       <div class="cov-card"><strong>{{num(alCount)}} <small>/ {{num(rosterPool.length)}}</small></strong><span>AL</span></div>
       <div class="cov-card"><strong>{{num(missSaCount)}} <small>/ {{num(rosterPool.length)}}</small></strong><span>Total SA Miss Report</span></div>
+      <div class="cov-card"><strong :style="{color:wrongPlanCount>0?'#dc2626':undefined}">{{num(wrongPlanCount)}}</strong><span>Wrong Plan</span></div>
       <div class="cov-card"><strong>{{coverage.provinces}} <small>/ 25</small></strong><span>Provinces</span></div>
       <div class="cov-card"><strong>{{coverage.districts}} <small>/ 210</small></strong><span>Districts</span></div>
       <div class="cov-card"><strong>{{coverage.communes}} <small>/ 1652</small></strong><span>Communes</span></div>

@@ -303,10 +303,23 @@ export default {
         const toD = url.searchParams.get("to_date") || url.searchParams.get("day") || today;
         const ttl = toD < today ? 21600 : 300;
         return await cachedApiJson(request, env, ctx, ttl, () =>
-          handleLiveMap(db, url.searchParams.get("day"), url.searchParams.get("from_date"), url.searchParams.get("to_date"))
+          handleLiveMap(db, url.searchParams.get("day"), url.searchParams.get("from_date"), url.searchParams.get("to_date"), env)
         );
       }
       if (path === "/api/live-map/areas" && method === "GET") {
+        if (env.ASSETS_KV) {
+          const geo = await env.ASSETS_KV.get("_kh_boundaries.geojson", "text").catch(() => null);
+          if (geo) {
+            return new Response(geo, {
+              status: 200,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "public, max-age=86400",
+                "X-Powered-By": "Cloudflare-Workers-KV",
+              },
+            });
+          }
+        }
         return jsonResponse({ type: "FeatureCollection", features: [] });
       }
       if (path === "/api/live-map/road-route" && method === "POST") {

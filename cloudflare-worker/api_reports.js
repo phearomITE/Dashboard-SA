@@ -627,31 +627,46 @@ export async function handleReportDailyProductsExport(db, fromDate, toDate) {
   });
 }
 
-export async function handleLiveMap(db, day, fromDate, toDate) {
+const MEM_ROUTE_PLAN = new Map();
+async function loadRoutePlan(env, ym) {
+  if (!env?.ASSETS_KV || !ym) return null;
+  const hit = MEM_ROUTE_PLAN.get(ym);
+  if (hit && Date.now() - hit.ts < 600000) return hit.data;
+  const data = await env.ASSETS_KV.get(`_sa_route_plan_${ym}.json`, "json").catch(() => null);
+  MEM_ROUTE_PLAN.set(ym, { ts: Date.now(), data: data || null });
+  return data || null;
+}
+
+export async function handleLiveMap(db, day, fromDate, toDate, env = null) {
   const { now, startDay, endDay, startIso, endIso } = clampDateRange(fromDate || day, toDate || day);
-  const [pinsRes, dealersRes, rosterRes, alertsRes, repsRes] = await db.batch([
-    db.prepare(
-      `SELECT id, telegram_user_id, group_id, group_name, name, username, lat, lon, map_link,
-              COALESCE(event_at, pinned_at) AS at, outlet_name, reported_employee_id,
-              region, dealer, province, district, commune, leg_km
-       FROM pin_history
-       WHERE group_id < 0 AND pinned_at >= ? AND pinned_at < ?
-       ORDER BY pinned_at ASC, id ASC`
-    ).bind(startIso, endIso),
-    db.prepare(`SELECT region, dealer, lat, lon FROM dealer_locations ORDER BY region, dealer`),
-    db.prepare(`SELECT telegram_user_id, employee_id, name, username, region, dealer, position FROM sa_list WHERE is_deleted = 0 AND is_active = 1`),
-    db.prepare(
-      `SELECT telegram_user_id, group_id, group_name, name, username, region, dealer, reason_text, voice_to_text
-       FROM missing_sale_photo_alerts
-       WHERE group_id < 0 AND window_end >= ? AND window_end < ?
-       ORDER BY window_end ASC`
-    ).bind(startIso, endIso),
-    db.prepare(
-      `SELECT telegram_user_id, group_name, submitted_at
-       FROM sale_photo_reports
-       WHERE group_id < 0 AND submitted_at >= ? AND submitted_at < ?`
-    ).bind(startIso, endIso),
+  const planYm = String(endDay || startDay || "").slice(0, 7);
+  const [routePlan, batchRes] = await Promise.all([
+    loadRoutePlan(env, planYm),
+    db.batch([
+      db.prepare(
+        `SELECT id, telegram_user_id, group_id, group_name, name, username, lat, lon, map_link,
+                COALESCE(event_at, pinned_at) AS at, outlet_name, reported_employee_id,
+                region, dealer, province, district, commune, leg_km
+         FROM pin_history
+         WHERE group_id < 0 AND pinned_at >= ? AND pinned_at < ?
+         ORDER BY pinned_at ASC, id ASC`
+      ).bind(startIso, endIso),
+      db.prepare(`SELECT region, dealer, lat, lon FROM dealer_locations ORDER BY region, dealer`),
+      db.prepare(`SELECT telegram_user_id, employee_id, name, username, region, dealer, position FROM sa_list WHERE is_deleted = 0 AND is_active = 1`),
+      db.prepare(
+        `SELECT telegram_user_id, group_id, group_name, name, username, region, dealer, reason_text, voice_to_text
+         FROM missing_sale_photo_alerts
+         WHERE group_id < 0 AND window_end >= ? AND window_end < ?
+         ORDER BY window_end ASC`
+      ).bind(startIso, endIso),
+      db.prepare(
+        `SELECT telegram_user_id, group_name, submitted_at
+         FROM sale_photo_reports
+         WHERE group_id < 0 AND submitted_at >= ? AND submitted_at < ?`
+      ).bind(startIso, endIso),
+    ]),
   ]);
+  const [pinsRes, dealersRes, rosterRes, alertsRes, repsRes] = batchRes;
 
   const rosterByTid = new Map();
   for (const r of rosterRes.results || []) {
@@ -710,6 +725,18 @@ export async function handleLiveMap(db, day, fromDate, toDate) {
     const repTimes = repTimesByUser.get(uid) || [];
     const isOutlet = Boolean(p.outlet_name) || repTimes.some((rms) => Math.abs(rms - pinMs) <= 1200 * 1000);
     const staffEmployeeId = String(p.reported_employee_id || "").trim() || String(ri?.employee_id || "").trim() || uid;
+    const empPlan = routePlan?.plans?.[staffEmployeeId] || routePlan?.plans?.[String(ri?.employee_id || "").trim()] || null;
+    const dayNum = String(Number(String(p.at || "").slice(8, 10)) || "");
+    const dayPlan = empPlan?.days?.[dayNum] || null;
+    const plannedCommunes = Array.isArray(dayPlan?.c) ? dayPlan.c : [];
+    const actualComm = String(p.commune || "").trim().toLowerCase();
+    const wrongPlan = Boolean(
+      dayPlan &&
+        !dayPlan.off &&
+        plannedCommunes.length > 0 &&
+        actualComm &&
+        !plannedCommunes.some((c) => String(c || "").trim().toLowerCase() === actualComm)
+    );
 
     return {
       id: p.id,
@@ -731,6 +758,9 @@ export async function handleLiveMap(db, day, fromDate, toDate) {
       at: p.at,
       outlet: sequence,
       leg_km: legKm,
+      wrong_plan: wrongPlan,
+      planned_route: dayPlan?.raw || null,
+      planned_communes: plannedCommunes,
     };
   });
 

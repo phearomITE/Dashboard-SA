@@ -44,6 +44,17 @@ const MEM_TG_ALBUM = new Set();
 const MEM_PREV_PIN = new Map();
 const MEM_SA_PIN_UPD = new Map();
 const MEM_MISSED_TODAY = new Set();
+const MEM_WRONG_PLAN_SENT = new Set();
+const MEM_TG_ROUTE_PLAN = new Map();
+
+async function getTgRoutePlan(env, ym) {
+  if (!env?.ASSETS_KV || !ym) return null;
+  const hit = MEM_TG_ROUTE_PLAN.get(ym);
+  if (hit && Date.now() - hit.ts < 600000) return hit.data;
+  const data = await env.ASSETS_KV.get(`_sa_route_plan_${ym}.json`, "json").catch(() => null);
+  MEM_TG_ROUTE_PLAN.set(ym, { ts: Date.now(), data: data || null });
+  return data || null;
+}
 
 function capMap(m, max = 3000) {
   if (m.size > max) m.clear();
@@ -591,6 +602,16 @@ async function handleCommand(db, env, msg, cmd, argsText) {
     }
     return reply(`✅ Annual Leave (<b>${reason}</b>) set for <b>${displayName}</b> (<code>${targetTid}</code>) on <b>${targetDate}</b>.`);
   }
+  if (cmd === "set_wrong_plan_topic") {
+    if (!env?.ASSETS_KV) return reply("⚠️ KV not configured.");
+    const tidTopic = msg.message_thread_id || null;
+    await env.ASSETS_KV.put(
+      "_wrong_plan_topic",
+      JSON.stringify({ chat_id: chatId, topic_id: tidTopic }),
+      { expirationTtl: 86400 * 365 }
+    ).catch(() => {});
+    return reply(`✅ Wrong Plan alerts bound to chat <code>${chatId}</code>${tidTopic ? ` · topic <code>${tidTopic}</code>` : ""}.`);
+  }
   if (cmd === "status") {
     const today = localTodayStr(now);
     const pins = await db
@@ -884,6 +905,47 @@ export async function handleTelegramWebhook(request, db, env) {
           .run();
         capMap(MEM_SA_PIN_UPD, 2000);
         MEM_SA_PIN_UPD.set(`${gid}:${tid}`, Date.now());
+      }
+
+      // 2b. Wrong Plan Check-in detection against monthly SA Route Plan (0 D1 reads)
+      try {
+        const plan = await getTgRoutePlan(env, todayKey.slice(0, 7));
+        if (plan?.plans && comm) {
+          let empId = String(details.id || "").replace(/\D+/g, "");
+          if (!empId) {
+            const saRow = await db.prepare(`SELECT employee_id FROM sa_list WHERE telegram_user_id = ? AND is_deleted = 0 LIMIT 1`).bind(tid).first().catch(() => null);
+            empId = String(saRow?.employee_id || "").replace(/\D+/g, "");
+          }
+          const empPlan = empId ? plan.plans[empId] : null;
+          const dayNum = String(Number(todayKey.slice(8, 10)));
+          const dayPlan = empPlan?.days?.[dayNum];
+          const plannedComs = Array.isArray(dayPlan?.c) ? dayPlan.c : [];
+          if (dayPlan && !dayPlan.off && plannedComs.length > 0 && !plannedComs.some((c) => c.toLowerCase() === comm.toLowerCase())) {
+            const wpKey = `${todayKey}:${tid}:${comm.toLowerCase()}`;
+            if (!MEM_WRONG_PLAN_SENT.has(wpKey)) {
+              if (MEM_WRONG_PLAN_SENT.size > 3000) MEM_WRONG_PLAN_SENT.clear();
+              MEM_WRONG_PLAN_SENT.add(wpKey);
+              const wpTarget = (await env?.ASSETS_KV?.get("_wrong_plan_topic", "json").catch(() => null)) || { chat_id: -1004464440125, topic_id: null };
+              const payload = {
+                chat_id: wpTarget.chat_id,
+                parse_mode: "HTML",
+                disable_web_page_preview: true,
+                text:
+                  `🚨 <b>Wrong Plan Check In</b>\n` +
+                  `• SA: <b>${fullName.replace(/[<>&]/g, " ")}</b> (<code>${empId}</code>)\n` +
+                  `• Group: <code>${gname.replace(/[<>&]/g, " ")}</code>\n` +
+                  `• Time: <code>${nowIso.replace("T", " ")}</code>\n` +
+                  `• Planned: ${String(dayPlan.raw || "").slice(0, 120).replace(/[<>&]/g, " ")}\n` +
+                  `• Actual GPS: <b>${[prov, dist, comm].filter(Boolean).join(" / ")}</b>\n` +
+                  `• Map: https://maps.google.com/?q=${lat},${lon}`,
+              };
+              if (wpTarget.topic_id) payload.message_thread_id = wpTarget.topic_id;
+              await tgCall(env, "sendMessage", payload).catch(() => {});
+            }
+          }
+        }
+      } catch {
+        // Never break check-in recording
       }
     }
   }
