@@ -13,6 +13,7 @@ import {
   handleReportDailyProductsExport,
   handleRoadRoute,
 } from "./api_reports.js";
+import { handleAuthRoutes } from "./api_auth.js";
 import { handleCrudMutation, handleProfilePhoto, handleWorkspace } from "./api_workspace.js";
 import { jsonResponse } from "./helpers.js";
 import { handleCronScheduled, handleTelegramWebhook, sendHermesAlert } from "./telegram_bot.js";
@@ -288,6 +289,22 @@ export default {
       }
 
       // 3. Dashboard API Routes (100% Cloudflare D1 + 60s Edge Cache for instant page switching)
+      if (path.startsWith("/api/auth/")) {
+        const authResp = await handleAuthRoutes(request, url, env);
+        if (authResp) return authResp;
+      }
+      if (path === "/api/route-plan" && method === "GET") {
+        const todayYm = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 7);
+        const ym = url.searchParams.get("month") || todayYm;
+        const planText = env.ASSETS_KV ? await env.ASSETS_KV.get(`_sa_route_plan_${ym}.json`, "text").catch(() => null) : null;
+        if (planText) {
+          return new Response(planText, {
+            status: 200,
+            headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=600" },
+          });
+        }
+        return jsonResponse({ month: ym, plans: {} });
+      }
       if (path === "/api/mode" && method === "GET") {
         return jsonResponse({ preview: false, auth_required: false });
       }

@@ -1,6 +1,7 @@
 // cloudflare-worker/telegram_bot.js
 // Native Cloudflare Workers Telegram Webhook Bot + 20-minute Missing-Report Cron Engine (100% D1, zero Render).
 
+import { handleApproveCallback } from "./api_auth.js";
 import {
   GLOBAL_MANAGEMENT_USER_IDS,
   addDaysStr,
@@ -602,6 +603,16 @@ async function handleCommand(db, env, msg, cmd, argsText) {
     }
     return reply(`✅ Annual Leave (<b>${reason}</b>) set for <b>${displayName}</b> (<code>${targetTid}</code>) on <b>${targetDate}</b>.`);
   }
+  if (cmd === "set_approve_topic") {
+    if (!env?.ASSETS_KV) return reply("⚠️ KV not configured.");
+    const tidTopic = msg.message_thread_id || null;
+    await env.ASSETS_KV.put(
+      "_approve_view_topic",
+      JSON.stringify({ chat_id: chatId, topic_id: tidTopic }),
+      { expirationTtl: 86400 * 365 }
+    ).catch(() => {});
+    return reply(`✅ Approve_View_Page bound to chat <code>${chatId}</code>${tidTopic ? ` · topic <code>${tidTopic}</code>` : ""}.`);
+  }
   if (cmd === "set_wrong_plan_topic") {
     if (!env?.ASSETS_KV) return reply("⚠️ KV not configured.");
     const tidTopic = msg.message_thread_id || null;
@@ -719,6 +730,10 @@ export async function handleTelegramWebhook(request, db, env) {
     }
   }
   const update = await request.json().catch(() => null);
+  if (update?.callback_query) {
+    await handleApproveCallback(update.callback_query, env);
+    return new Response("ok");
+  }
   const msg = update?.message || update?.edited_message;
   if (!msg || !msg.from || msg.from.is_bot) {
     return new Response("ok");
