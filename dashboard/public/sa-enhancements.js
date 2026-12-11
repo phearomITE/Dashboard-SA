@@ -756,25 +756,33 @@
   }, true);
 
   // =========================================================================
-  // 5. LIVE MAP: Hide Top / Hide Panel / Full Screen Map Toggle Controls
+  // 5. LIVE MAP: Hide Filters / Hide Panel / Full Screen Map Toggle Controls
   // =========================================================================
-  const mapUi = { hideTop: false, hidePanel: false };
+  const mapUi = { hideTop: false, hidePanel: false, fullScreen: false };
 
   function ensureMapToggleCss() {
     if (document.getElementById("sa-map-toggle-css")) return;
     const st = document.createElement("style");
     st.id = "sa-map-toggle-css";
     st.textContent = `
+      body.sa-app-full .shell { grid-template-columns: 1fr !important; }
+      body.sa-app-full .shell > aside,
+      body.sa-app-full header.topbar { display: none !important; }
+      body.sa-app-full .live-map-section { padding: 10px 14px !important; }
+      body.sa-app-full .field-map,
+      body.sa-app-full .map-canvas { height: calc(100vh - 235px) !important; min-height: 520px !important; }
+      body.sa-app-full .sa-hide-top .field-map,
+      body.sa-app-full .sa-hide-top .map-canvas { height: calc(100vh - 95px) !important; min-height: calc(100vh - 95px) !important; }
       .sa-hide-top .map-filter-panel,
       .sa-hide-top .map-coverage { display: none !important; }
+      .sa-hide-top .field-map,
+      .sa-hide-top .map-canvas { height: calc(100vh - 165px) !important; min-height: 540px !important; }
       .sa-hide-panel .map-workspace,
       .sa-hide-panel .live-map-layout,
       .sa-hide-panel .map-split { grid-template-columns: 1fr !important; }
       .sa-hide-panel .map-workspace > :last-child,
       .sa-hide-panel .live-map-layout > :last-child,
       .sa-hide-panel .map-split > :last-child { display: none !important; }
-      .sa-full-map .field-map,
-      .sa-full-map .map-canvas { height: calc(100vh - 120px) !important; min-height: calc(100vh - 120px) !important; }
       .sa-map-tbtn { border: 1px solid #cbd5e1; background: #fff; color: #334155; border-radius: 7px; padding: 4px 9px; font-size: 12px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
       .sa-map-tbtn.active { background: #0f766e; color: #fff; border-color: #0f766e; }
     `;
@@ -782,11 +790,13 @@
   }
 
   function applyMapLayoutClasses() {
+    const isLiveMap = !location.hash || location.hash.startsWith("#live-map");
+    document.body.classList.toggle("sa-app-full", isLiveMap && mapUi.fullScreen);
+
     const sec = document.querySelector(".live-map-section");
     if (!sec) return;
     sec.classList.toggle("sa-hide-top", mapUi.hideTop);
     sec.classList.toggle("sa-hide-panel", mapUi.hidePanel);
-    sec.classList.toggle("sa-full-map", mapUi.hideTop && mapUi.hidePanel);
 
     // Also explicitly toggle right-side Employees/Route panel regardless of CSS grid class name
     const mapCard = sec.querySelector(".field-map")?.closest("section, .panel, div");
@@ -805,9 +815,8 @@
     if (bTop) { bTop.classList.toggle("active", mapUi.hideTop); bTop.textContent = mapUi.hideTop ? "Show Filters" : "Hide Filters"; }
     if (bPanel) { bPanel.classList.toggle("active", mapUi.hidePanel); bPanel.textContent = mapUi.hidePanel ? "Show Panel" : "Hide Panel"; }
     if (bFull) {
-      const isFull = mapUi.hideTop && mapUi.hidePanel;
-      bFull.classList.toggle("active", isFull);
-      bFull.textContent = isFull ? "✕ Exit Full" : "⛶ Full Map";
+      bFull.classList.toggle("active", mapUi.fullScreen);
+      bFull.textContent = mapUi.fullScreen ? "✕ Exit Full" : "⛶ Full Map";
     }
     setTimeout(() => window.dispatchEvent(new Event("resize")), 60);
     setTimeout(() => window.dispatchEvent(new Event("resize")), 220);
@@ -833,9 +842,7 @@
     wrap.querySelector("#sa-btn-hide-top").onclick = () => { mapUi.hideTop = !mapUi.hideTop; applyMapLayoutClasses(); };
     wrap.querySelector("#sa-btn-hide-panel").onclick = () => { mapUi.hidePanel = !mapUi.hidePanel; applyMapLayoutClasses(); };
     wrap.querySelector("#sa-btn-full-map").onclick = () => {
-      const next = !(mapUi.hideTop && mapUi.hidePanel);
-      mapUi.hideTop = next;
-      mapUi.hidePanel = next;
+      mapUi.fullScreen = !mapUi.fullScreen;
       applyMapLayoutClasses();
     };
     applyMapLayoutClasses();

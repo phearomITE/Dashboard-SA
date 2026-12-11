@@ -2,6 +2,7 @@
 // Native Cloudflare Workers Telegram Webhook Bot + 20-minute Missing-Report Cron Engine (100% D1, zero Render).
 
 import { handleApproveCallback } from "./api_auth.js";
+import { handleCrudMutation } from "./api_workspace.js";
 import {
   GLOBAL_MANAGEMENT_USER_IDS,
   addDaysStr,
@@ -108,6 +109,14 @@ async function replayKvQueueToD1(db, env) {
             rec.nowIso, rec.winStart, rec.winEnd, rec.gid, rec.tid, rec.msgIdNum
           )
           .run();
+      } else if (k.name.startsWith("_d1_q:crud:")) {
+        const fakeUrl = new URL(`https://dashboard-sa.dashboard-sa-kh.workers.dev${rec.path}${rec.search || ""}`);
+        const fakeReq = new Request(fakeUrl.toString(), {
+          method: rec.method || "POST",
+          headers: { "Content-Type": "application/json" },
+          body: rec.method !== "GET" && rec.method !== "DELETE" ? rec.body || "{}" : undefined,
+        });
+        await handleCrudMutation(fakeReq, fakeUrl, db, env);
       }
       await env.ASSETS_KV.delete(k.name).catch(() => {});
       replayed += 1;

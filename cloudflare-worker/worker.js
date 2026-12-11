@@ -150,6 +150,45 @@ function wrapDbWithUsageTracker(db, env, ctx) {
   });
 }
 
+async function cachedExportResponse(request, env, ctx, computeFn) {
+  const snapKey = `_snap_exp:${new URL(request.url).pathname}`;
+  try {
+    const resp = await computeFn();
+    if (resp && resp.ok && env.ASSETS_KV) {
+      const cloned = resp.clone();
+      ctx.waitUntil(
+        cloned.text().then((txt) =>
+          env.ASSETS_KV.put(
+            snapKey,
+            JSON.stringify({
+              ct: resp.headers.get("Content-Type") || "application/vnd.ms-excel; charset=utf-8",
+              cd: resp.headers.get("Content-Disposition") || 'attachment; filename="export.xls"',
+              body: txt,
+            }),
+            { expirationTtl: 172800 }
+          )
+        ).catch(() => {})
+      );
+    }
+    return resp;
+  } catch (err) {
+    if (env.ASSETS_KV) {
+      const snap = await env.ASSETS_KV.get(snapKey, "json").catch(() => null);
+      if (snap?.body) {
+        return new Response(snap.body, {
+          status: 200,
+          headers: {
+            "Content-Type": snap.ct || "application/vnd.ms-excel; charset=utf-8",
+            "Content-Disposition": snap.cd || 'attachment; filename="export.xls"',
+            "X-Edge-Cache": "STALE-D1-LIMIT",
+          },
+        });
+      }
+    }
+    throw err;
+  }
+}
+
 const MEM_SNAP_TS = new Map();
 
 async function cachedApiJson(request, env, ctx, ttlSeconds, computeFn) {
@@ -400,7 +439,9 @@ export default {
         );
       }
       if (path === "/api/report-daily/export" && method === "GET") {
-        return await handleReportDailyExport(db, url.searchParams.get("from_date"), url.searchParams.get("to_date"));
+        return await cachedExportResponse(request, env, ctx, () =>
+          handleReportDailyExport(db, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
+        );
       }
       if (path === "/api/report-daily/products" && method === "GET") {
         const today = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
@@ -410,7 +451,9 @@ export default {
         );
       }
       if (path === "/api/report-daily/products/export" && method === "GET") {
-        return await handleReportDailyProductsExport(db, url.searchParams.get("from_date"), url.searchParams.get("to_date"));
+        return await cachedExportResponse(request, env, ctx, () =>
+          handleReportDailyProductsExport(db, url.searchParams.get("from_date"), url.searchParams.get("to_date"))
+        );
       }
       if (path === "/api/analytics" && method === "GET") {
         const today = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
@@ -446,20 +489,34 @@ export default {
       }
 
       if (path.startsWith("/api/")) {
-        const crudResp = await handleCrudMutation(request, url, db, env);
-        if (crudResp) {
-          if (method !== "GET" && method !== "HEAD" && crudResp.ok) {
-            MEM_API_CACHE.clear();
-            if (env.ASSETS_KV) {
-              const origin = url.origin;
-              await Promise.all([
-                env.ASSETS_KV.delete(`_api:${origin}/api/workspace`).catch(() => {}),
-                env.ASSETS_KV.delete(`_api:${origin}/api/live-map`).catch(() => {}),
-                env.ASSETS_KV.delete(`_api:${origin}/api/missing-report`).catch(() => {}),
-              ]);
+        if (method === "GET" && path.startsWith("/api/exports/")) {
+          return await cachedExportResponse(request, env, ctx, () => handleCrudMutation(request, url, db, env));
+        }
+        const reqClone = method !== "GET" && method !== "HEAD" ? request.clone() : null;
+        try {
+          const crudResp = await handleCrudMutation(request, url, db, env);
+          if (crudResp) {
+            if (method !== "GET" && method !== "HEAD" && crudResp.ok) {
+              MEM_API_CACHE.clear();
+              if (env.ASSETS_KV) {
+                const origin = url.origin;
+                await Promise.all([
+                  env.ASSETS_KV.delete(`_api:${origin}/api/workspace`).catch(() => {}),
+                  env.ASSETS_KV.delete(`_api:${origin}/api/live-map`).catch(() => {}),
+                  env.ASSETS_KV.delete(`_api:${origin}/api/missing-report`).catch(() => {}),
+                ]);
+              }
             }
+            return crudResp;
           }
-          return crudResp;
+        } catch (crudErr) {
+          if (reqClone && env.ASSETS_KV && /exceeded D1's free tier/i.test(String(crudErr?.message || crudErr))) {
+            const rawBody = await reqClone.text().catch(() => "");
+            const qKey = `_d1_q:crud:${Date.now()}:${Math.floor(Math.random() * 1e6).toString(36)}`;
+            await env.ASSETS_KV.put(qKey, JSON.stringify({ method, path, search: url.search, body: rawBody }), { expirationTtl: 86400 * 7 }).catch(() => {});
+            return jsonResponse({ ok: true, queued: true, message: "Saved to queue — will sync to D1 automatically when quota resets." }, 200);
+          }
+          throw crudErr;
         }
         return jsonResponse({ detail: `Endpoint not found: ${method} ${path}` }, 404);
       }
