@@ -767,12 +767,15 @@
     st.textContent = `
       body.sa-app-full .shell { grid-template-columns: 1fr !important; }
       body.sa-app-full .shell > aside,
-      body.sa-app-full header.topbar { display: none !important; }
-      body.sa-app-full .live-map-section { padding: 10px 14px !important; }
+      body.sa-app-full header.topbar,
+      body.sa-app-full .page-head { display: none !important; }
+      body.sa-app-full main { margin-left: 0 !important; width: 100% !important; max-width: none !important; }
+      body.sa-app-full .page-content { max-width: none !important; width: 100% !important; padding: 8px 12px 12px !important; margin: 0 !important; }
+      body.sa-app-full .live-map-section { padding: 0 !important; gap: 8px !important; }
       body.sa-app-full .field-map,
-      body.sa-app-full .map-canvas { height: calc(100vh - 235px) !important; min-height: 520px !important; }
+      body.sa-app-full .map-canvas { height: calc(100vh - 215px) !important; min-height: 520px !important; }
       body.sa-app-full .sa-hide-top .field-map,
-      body.sa-app-full .sa-hide-top .map-canvas { height: calc(100vh - 95px) !important; min-height: calc(100vh - 95px) !important; }
+      body.sa-app-full .sa-hide-top .map-canvas { height: calc(100vh - 78px) !important; min-height: calc(100vh - 78px) !important; }
       .sa-hide-top .map-filter-panel,
       .sa-hide-top .map-coverage { display: none !important; }
       .sa-hide-top .field-map,
