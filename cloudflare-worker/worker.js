@@ -150,9 +150,12 @@ function wrapDbWithUsageTracker(db, env, ctx) {
   });
 }
 
+const MEM_SNAP_TS = new Map();
+
 async function cachedApiJson(request, env, ctx, ttlSeconds, computeFn) {
   const nowMs = Date.now();
   const memKey = request.url;
+  const pathname = new URL(request.url).pathname;
   const memHit = MEM_API_CACHE.get(memKey);
   if (memHit && memHit.exp > nowMs) {
     return new Response(memHit.body, {
@@ -168,47 +171,93 @@ async function cachedApiJson(request, env, ctx, ttlSeconds, computeFn) {
     });
   }
 
-  // L2: Shared Cloudflare KV cache across all isolates (extends to 300s if Hermes High-Read Guard is active)
+  // L2: Shared Cloudflare KV cache + 48-hour Stale-While-D1-Limited snapshot
   const kvKey = `_api:${memKey}`;
+  const snapKey = `_snap_latest:${pathname}`;
+  let staleBody = memHit?.body || null;
   if (env.ASSETS_KV) {
     const highRead = await env.ASSETS_KV.get("_hermes:high_read_mode", "text").catch(() => null);
     if (highRead) ttlSeconds = Math.max(ttlSeconds, 300);
-    const kvBody = await env.ASSETS_KV.get(kvKey, "text").catch(() => null);
-    if (kvBody) {
-      if (MEM_API_CACHE.size > 64) MEM_API_CACHE.clear();
-      MEM_API_CACHE.set(memKey, { exp: nowMs + ttlSeconds * 1000, body: kvBody });
-      return new Response(kvBody, {
-        status: 200,
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": `public, max-age=${ttlSeconds}`,
-          "X-Content-Type-Options": "nosniff",
-          "X-Frame-Options": "DENY",
-          "X-Powered-By": "Cloudflare-Workers-D1",
-          "X-Edge-Cache": "KV-HIT",
-        },
-      });
+    const kvRaw = await env.ASSETS_KV.get(kvKey, "text").catch(() => null);
+    if (kvRaw) {
+      let bodyText = kvRaw;
+      let isFresh = true;
+      if (kvRaw.startsWith('{"__ts":')) {
+        try {
+          const parsed = JSON.parse(kvRaw);
+          bodyText = parsed.body || "";
+          isFresh = nowMs - Number(parsed.__ts || 0) < ttlSeconds * 1000;
+        } catch {}
+      }
+      if (bodyText) {
+        staleBody = bodyText;
+        if (isFresh) {
+          if (MEM_API_CACHE.size > 64) MEM_API_CACHE.clear();
+          MEM_API_CACHE.set(memKey, { exp: nowMs + ttlSeconds * 1000, body: bodyText });
+          return new Response(bodyText, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": `public, max-age=${ttlSeconds}`,
+              "X-Content-Type-Options": "nosniff",
+              "X-Frame-Options": "DENY",
+              "X-Powered-By": "Cloudflare-Workers-D1",
+              "X-Edge-Cache": "KV-HIT",
+            },
+          });
+        }
+      }
     }
   }
 
-  const data = await computeFn();
-  const body = JSON.stringify(data);
-  if (MEM_API_CACHE.size > 64) MEM_API_CACHE.clear();
-  MEM_API_CACHE.set(memKey, { exp: nowMs + ttlSeconds * 1000, body });
-  if (env.ASSETS_KV) {
-    ctx.waitUntil(env.ASSETS_KV.put(kvKey, body, { expirationTtl: Math.max(60, ttlSeconds * 2) }).catch(() => {}));
+  try {
+    const data = await computeFn();
+    const body = JSON.stringify(data);
+    if (MEM_API_CACHE.size > 64) MEM_API_CACHE.clear();
+    MEM_API_CACHE.set(memKey, { exp: nowMs + ttlSeconds * 1000, body });
+    if (env.ASSETS_KV) {
+      const wrapped = JSON.stringify({ __ts: nowMs, body });
+      // Store 48-hour snapshot so every page still renders even if D1 hits daily limit
+      ctx.waitUntil(env.ASSETS_KV.put(kvKey, wrapped, { expirationTtl: 172800 }).catch(() => {}));
+      const lastSnap = MEM_SNAP_TS.get(pathname) || 0;
+      if (nowMs - lastSnap >= 900000) {
+        MEM_SNAP_TS.set(pathname, nowMs);
+        ctx.waitUntil(env.ASSETS_KV.put(snapKey, body, { expirationTtl: 172800 }).catch(() => {}));
+      }
+    }
+    return new Response(body, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": `public, max-age=${ttlSeconds}`,
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "X-Powered-By": "Cloudflare-Workers-D1",
+        "X-Edge-Cache": "MISS",
+      },
+    });
+  } catch (err) {
+    // D1 daily limit or transient outage: serve stale exact-URL or latest endpoint snapshot with HTTP 200!
+    if (!staleBody && env.ASSETS_KV) {
+      staleBody = await env.ASSETS_KV.get(snapKey, "text").catch(() => null);
+    }
+    if (staleBody) {
+      if (MEM_API_CACHE.size > 64) MEM_API_CACHE.clear();
+      MEM_API_CACHE.set(memKey, { exp: nowMs + 120000, body: staleBody });
+      return new Response(staleBody, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=120",
+          "X-Content-Type-Options": "nosniff",
+          "X-Frame-Options": "DENY",
+          "X-Powered-By": "Cloudflare-Workers-KV-Snapshot",
+          "X-Edge-Cache": "STALE-D1-LIMIT",
+        },
+      });
+    }
+    throw err;
   }
-  return new Response(body, {
-    status: 200,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": `public, max-age=${ttlSeconds}`,
-      "X-Content-Type-Options": "nosniff",
-      "X-Frame-Options": "DENY",
-      "X-Powered-By": "Cloudflare-Workers-D1",
-      "X-Edge-Cache": "MISS",
-    },
-  });
 }
 
 export default {

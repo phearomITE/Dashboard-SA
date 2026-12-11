@@ -14,9 +14,10 @@ let map,geometry,labels,points,dealersLayer,road,satellite,observer,revision=0,v
 const cambodia=[[10.35,102.32],[14.69,107.64]]
 const inCambodia=p=>Number.isFinite(Number(p.lat))&&Number.isFinite(Number(p.lon))&&p.lat>=10.2&&p.lat<=14.8&&p.lon>=102.2&&p.lon<=107.8
 const fills=['#b8860b','#c87d1a','#a64b2a','#9c6f18','#c05828','#8f7a1e','#b5432a','#d19a24']
-function pinIcon(value,origin=false,active=false){
+function pinIcon(value,origin=false,active=false,wrongPlan=false){
   const badge=document.createElement('span')
   badge.className='map-stop'+(origin?' depot':'')+(active?' focused':'')
+  if(wrongPlan&&!origin){badge.style.background='#dc2626';badge.style.borderColor='#fff'}
   badge.textContent=String(value)
   return L.divIcon({className:'route-marker',html:badge,iconSize:[28,28],iconAnchor:[14,14]})
 }
@@ -57,7 +58,7 @@ function repaint(){
     const wpLabel=p.wrong_plan?' · ⚠️ Wrong Plan'+(p.planned_route?' (Plan: '+String(p.planned_route).slice(0,45)+')':''):''
     const tooltipLabel=p.name+' · Outlet '+p.outlet+' · '+p.at.slice(11,16)+distLabel+wpLabel
     const marker=props.selected
-      ? L.marker(coord,{icon:pinIcon(p.outlet,false,props.focused===p.id),title:tooltipLabel,zIndexOffset:props.focused===p.id?1000:0})
+      ? L.marker(coord,{icon:pinIcon(p.outlet,false,props.focused===p.id,Boolean(p.wrong_plan)),title:tooltipLabel,zIndexOffset:props.focused===p.id?1000:0})
       : L.circleMarker(coord,{radius:6,color:'#fff',weight:2,fillColor:p.wrong_plan?'#dc2626':'#167758',fillOpacity:.94})
     marker.bindTooltip(plainLabel(tooltipLabel))
       .on('click',()=>{emit('select',p.employee_id);emit('focus',p.id)}).addTo(points)

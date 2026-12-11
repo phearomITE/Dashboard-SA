@@ -756,17 +756,106 @@
   }, true);
 
   // =========================================================================
-  // 5. BOOTSTRAP
+  // 5. LIVE MAP: Hide Top / Hide Panel / Full Screen Map Toggle Controls
+  // =========================================================================
+  const mapUi = { hideTop: false, hidePanel: false };
+
+  function ensureMapToggleCss() {
+    if (document.getElementById("sa-map-toggle-css")) return;
+    const st = document.createElement("style");
+    st.id = "sa-map-toggle-css";
+    st.textContent = `
+      .sa-hide-top .map-filter-panel,
+      .sa-hide-top .map-coverage { display: none !important; }
+      .sa-hide-panel .map-workspace,
+      .sa-hide-panel .live-map-layout,
+      .sa-hide-panel .map-split { grid-template-columns: 1fr !important; }
+      .sa-hide-panel .map-workspace > :last-child,
+      .sa-hide-panel .live-map-layout > :last-child,
+      .sa-hide-panel .map-split > :last-child { display: none !important; }
+      .sa-full-map .field-map,
+      .sa-full-map .map-canvas { height: calc(100vh - 120px) !important; min-height: calc(100vh - 120px) !important; }
+      .sa-map-tbtn { border: 1px solid #cbd5e1; background: #fff; color: #334155; border-radius: 7px; padding: 4px 9px; font-size: 12px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+      .sa-map-tbtn.active { background: #0f766e; color: #fff; border-color: #0f766e; }
+    `;
+    document.head.appendChild(st);
+  }
+
+  function applyMapLayoutClasses() {
+    const sec = document.querySelector(".live-map-section");
+    if (!sec) return;
+    sec.classList.toggle("sa-hide-top", mapUi.hideTop);
+    sec.classList.toggle("sa-hide-panel", mapUi.hidePanel);
+    sec.classList.toggle("sa-full-map", mapUi.hideTop && mapUi.hidePanel);
+
+    // Also explicitly toggle right-side Employees/Route panel regardless of CSS grid class name
+    const mapCard = sec.querySelector(".field-map")?.closest("section, .panel, div");
+    const gridParent = mapCard?.parentElement;
+    if (gridParent && gridParent.children.length >= 2) {
+      const rightPanel = gridParent.children[1];
+      if (rightPanel && rightPanel !== mapCard) {
+        rightPanel.style.display = mapUi.hidePanel ? "none" : "";
+        gridParent.style.gridTemplateColumns = mapUi.hidePanel ? "1fr" : "";
+      }
+    }
+
+    const bTop = document.getElementById("sa-btn-hide-top");
+    const bPanel = document.getElementById("sa-btn-hide-panel");
+    const bFull = document.getElementById("sa-btn-full-map");
+    if (bTop) { bTop.classList.toggle("active", mapUi.hideTop); bTop.textContent = mapUi.hideTop ? "Show Filters" : "Hide Filters"; }
+    if (bPanel) { bPanel.classList.toggle("active", mapUi.hidePanel); bPanel.textContent = mapUi.hidePanel ? "Show Panel" : "Hide Panel"; }
+    if (bFull) {
+      const isFull = mapUi.hideTop && mapUi.hidePanel;
+      bFull.classList.toggle("active", isFull);
+      bFull.textContent = isFull ? "✕ Exit Full" : "⛶ Full Map";
+    }
+    setTimeout(() => window.dispatchEvent(new Event("resize")), 60);
+    setTimeout(() => window.dispatchEvent(new Event("resize")), 220);
+  }
+
+  function injectMapToggleButtons() {
+    if (location.hash && !location.hash.startsWith("#live-map")) return;
+    const sec = document.querySelector(".live-map-section");
+    if (!sec || document.getElementById("sa-map-toggles")) return;
+    const h2 = Array.from(sec.querySelectorAll("h2")).find((el) => /Check-in map/i.test(el.textContent || ""));
+    const headerRow = h2?.parentElement?.parentElement;
+    if (!headerRow) return;
+    ensureMapToggleCss();
+    const wrap = document.createElement("div");
+    wrap.id = "sa-map-toggles";
+    wrap.style.cssText = "display:inline-flex;align-items:center;gap:6px;margin-left:auto;margin-right:10px;flex-wrap:wrap;";
+    wrap.innerHTML = `
+      <button id="sa-btn-hide-top" type="button" class="sa-map-tbtn">Hide Filters</button>
+      <button id="sa-btn-hide-panel" type="button" class="sa-map-tbtn">Hide Panel</button>
+      <button id="sa-btn-full-map" type="button" class="sa-map-tbtn">⛶ Full Map</button>
+    `;
+    headerRow.insertBefore(wrap, headerRow.lastElementChild);
+    wrap.querySelector("#sa-btn-hide-top").onclick = () => { mapUi.hideTop = !mapUi.hideTop; applyMapLayoutClasses(); };
+    wrap.querySelector("#sa-btn-hide-panel").onclick = () => { mapUi.hidePanel = !mapUi.hidePanel; applyMapLayoutClasses(); };
+    wrap.querySelector("#sa-btn-full-map").onclick = () => {
+      const next = !(mapUi.hideTop && mapUi.hidePanel);
+      mapUi.hideTop = next;
+      mapUi.hidePanel = next;
+      applyMapLayoutClasses();
+    };
+    applyMapLayoutClasses();
+  }
+
+  // =========================================================================
+  // 6. BOOTSTRAP
   // =========================================================================
   window.addEventListener("hashchange", renderCustomPage);
   const obs = new MutationObserver(() => {
     if (!document.getElementById("sa-nav-plan-sa") || !document.getElementById("sa-ctrl-subnav")) {
       renderSidebarItems();
     }
+    if (!document.getElementById("sa-map-toggles")) {
+      injectMapToggleButtons();
+    }
   });
   obs.observe(document.documentElement, { childList: true, subtree: true });
 
   loadWorkspace();
   checkAuth();
-  setTimeout(renderCustomPage, 350);
+  setTimeout(() => { renderCustomPage(); injectMapToggleButtons(); }, 350);
 })();
