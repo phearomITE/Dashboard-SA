@@ -60,3 +60,74 @@
 .detail-table-wrap table{width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap}
 .detail-table-wrap th{position:sticky;top:0;background:#f5f8f6;z-index:1;padding:10px 12px;text-transform:none;letter-spacing:.2px;font-size:11px;font-weight:700;color:#41564b}
 .detail-table-wrap td{padding:8px 12px;border-top:1px solid #edf1ee;color:#33473d}
+
+.field-map .map-area-name{font-size:13px!important;font-weight:800!important;color:#073c30!important;background:#fff!important;border:1px solid #164f40!important;border-radius:5px;padding:3px 7px!important;box-shadow:0 1px 5px #0005;text-shadow:none!important;white-space:nowrap;width:max-content!important;height:auto!important}
+.map-route-control select{padding:7px 10px;background:#fff;color:#124c3d;border:1px solid #bccfc7;border-radius:6px;font:700 12px sans-serif;box-shadow:0 1px 5px #0003}
+
+.field-map .map-area-name strong{display:block;font-weight:800;font-size:13px;line-height:1.35}.field-map .map-area-name small{display:block;font-size:11px;font-weight:700;color:#345b50;line-height:1.35}
+
+/* Compact map labels and controls. */
+.field-map .map-area-name{font-size:11px!important;padding:2px 5px!important;border-radius:4px!important;max-width:180px!important;line-height:1.15!important}
+.field-map .map-area-name strong{font-size:11px!important;font-weight:750!important;line-height:1.2!important}
+.field-map .map-area-name small{font-size:9px!important;font-weight:600!important;line-height:1.2!important;white-space:normal}
+.live-map-page{padding-top:4px!important}
+.live-map-page .page-head{margin-bottom:8px!important}
+.live-map-page .page-head h1{font-size:24px!important;line-height:1.15!important}
+.live-map-page .page-head p{margin-top:2px!important}
+.live-map-page .date-line{margin-bottom:3px!important}
+.live-map-section{gap:8px!important}
+.live-map-section .map-filter-panel{padding:8px 10px!important;border-radius:10px!important}
+.live-map-section .map-filter-grid{gap:6px!important}
+.live-map-section .map-filter-panel label,.live-map-section .map-search>label{font-size:10px!important}
+.live-map-section .map-filter-panel input,.live-map-section .map-filter-panel select{height:30px!important;min-height:30px!important;margin-top:3px!important;padding-top:0!important;padding-bottom:0!important;font-size:11px!important;border-radius:5px!important}
+.live-map-section .map-search svg{top:8px!important}
+.live-map-section .upload-dealers{height:30px!important;min-height:30px!important;font-size:10px!important;padding:0 8px!important}
+.live-map-section .map-coverage{gap:6px!important}
+.live-map-section .map-coverage>.cov-card{padding:6px 8px!important;min-height:44px!important;border-radius:7px!important}
+.live-map-section .map-coverage strong{font-size:16px!important;line-height:1.2!important}
+.live-map-section .map-coverage span,.live-map-section .map-coverage small{font-size:10px!important;line-height:1.2!important}
+.live-map-section .map-panel-head{height:42px!important;min-height:42px!important;padding:6px 10px!important}
+.live-map-section .map-heading h2{font-size:14px!important}
+.live-map-section .sa-map-tbtn{font-size:11px!important;padding:3px 7px!important}
+@media(max-width:620px){.live-map-section .map-filter-panel input,.live-map-section .map-filter-panel select{height:34px!important;min-height:34px!important}.field-map .map-area-name{max-width:155px!important}}
+
+
+.map-filter-field>span{display:block;font-size:10px;font-weight:650;color:#586c60;margin-bottom:3px}
+.live-map-section .map-filter-panel{position:relative;z-index:12;overflow:visible}
+.map-multi{position:relative;min-width:0}
+.map-multi-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;height:30px;padding:0 10px;border:1px solid #cbdad3;border-radius:6px;background:#fff;color:#244b3b;font-size:11px;font-weight:650;text-align:left;cursor:pointer}
+.map-multi-trigger>span:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.map-multi-trigger.selected{border-color:#23836c;background:#f0f8f4}
+.map-multi-trigger:focus-visible,.map-multi-menu button:focus-visible{outline:2px solid #217a64;outline-offset:2px}
+.map-multi-menu{position:absolute;left:0;top:calc(100% + 7px);z-index:1000;width:280px;max-width:calc(100vw - 36px);padding:8px;background:#fff;border:1px solid #c7ddd3;border-radius:10px;box-shadow:0 10px 28px #153e3026}
+.live-map-section .map-multi-menu input.map-multi-search{box-sizing:border-box;height:32px!important;min-height:32px!important;margin:0 0 6px!important;border-radius:6px!important;padding:0 9px!important;font-size:12px!important}
+.map-multi-options{max-height:230px;overflow-y:auto;overscroll-behavior:contain;padding:2px 0}
+.live-map-section .map-multi-option{display:flex!important;align-items:center;gap:10px;min-height:34px;padding:5px 8px;border-radius:5px;color:#294e3e;font-size:12px!important;cursor:pointer}
+.map-multi-option:hover{background:#f0f6f2}
+.map-multi-option.checked{background:#e5f3eb;font-weight:700}
+.live-map-section .map-multi-option input[type=checkbox]{display:block!important;flex:0 0 14px;width:14px!important;height:14px!important;min-height:14px!important;margin:0!important;padding:0!important;accent-color:#167259;cursor:pointer}
+.map-multi-footer{display:flex;align-items:center;gap:8px;border-top:1px solid #e0e9e4;margin-top:7px;padding:8px 0 0;font-size:11px;color:#60776c}
+.map-multi-footer>span{margin-right:auto}
+.map-multi-footer button{border:0;border-radius:5px;padding:6px 8px;font-size:11px;font-weight:650;color:#17654f;background:transparent;cursor:pointer}
+.map-multi-footer .map-multi-done{background:#17654f;color:#fff}
+.map-multi-empty{padding:16px 8px;color:#6e8178;font-size:12px}
+@media(max-width:620px){.map-multi-trigger{height:34px}.map-multi-menu{width:250px}}
+
+
+/* Prioritize the map while keeping filters accessible. */
+.live-map-page .page-head{margin-bottom:5px!important}
+.live-map-page .page-head h1{font-size:21px!important}
+.live-map-section{gap:6px!important}
+.live-map-section .map-filter-panel{padding:5px 8px!important}
+.live-map-section .map-filter-grid{gap:5px!important}
+.live-map-section .map-filter-panel label,.live-map-section .map-search>label,.map-filter-field>span{font-size:9px!important}
+.live-map-section .map-filter-panel input,.live-map-section .map-filter-panel select,.live-map-section .map-multi-trigger,.live-map-section .upload-dealers{height:26px!important;min-height:26px!important;font-size:10px!important}
+.live-map-section .map-filter-panel input,.live-map-section .map-filter-panel select{margin-top:2px!important}
+.live-map-section .map-search svg{top:6px!important}
+.live-map-section .map-coverage>.cov-card{padding:4px 7px!important;min-height:34px!important}
+.live-map-section .map-coverage strong{font-size:14px!important}
+.live-map-section .map-coverage span,.live-map-section .map-coverage small{font-size:9px!important}
+.live-map-section .map-panel-head{height:36px!important;min-height:36px!important;padding:4px 9px!important}
+@media(min-width:1000px){.live-map-section .map-board{grid-template-columns:minmax(0,1fr) 250px!important}}
+.live-map-section:not(.sa-hide-top) .field-map{height:clamp(540px,78vh,1150px)!important}
+@media(max-width:740px){.live-map-section .map-filter-panel input,.live-map-section .map-filter-panel select,.live-map-section .map-multi-trigger,.live-map-section .upload-dealers{height:34px!important;min-height:34px!important}.live-map-section:not(.sa-hide-top) .field-map{height:65vh!important;min-height:380px}}

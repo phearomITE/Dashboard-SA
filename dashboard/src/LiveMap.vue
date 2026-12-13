@@ -4,6 +4,7 @@ import {ArrowLeft,ArrowRight,Building2,ChevronRight,Download,LocateFixed,MapPin,
 import {initials,num,useWorkspace} from './workspace'
 import CheckinMap from './CheckinMap.vue'
 import ProfileAvatar from './ProfileAvatar.vue'
+import MapMultiSelect, {filterMatches} from './MapMultiSelect'
 import './live-map.css'
 
 const {s,request,notify}=useWorkspace()
@@ -52,18 +53,19 @@ const unique=values=>[...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCo
 const originByScope=computed(()=>new Map(dealers.value.map(d=>[scope(d),d])))
 function options(key){
   const parents={dealer:['region'],district:['province'],commune:['province','district']}[key]||[]
-  return unique(records.value.filter(p=>parents.every(k=>!filters[k]||p[k]===filters[k])).map(p=>p[key]))
+  const pool=key==='region'||key==='dealer'?[...records.value,...dealers.value,...(s.data?.roster||[])]:records.value
+  return unique(pool.filter(p=>parents.every(k=>filterMatches(filters[k],p[k]))).map(p=>p[key]))
 }
 function changeFilter(key,value){
   filters[key]=value
-  if(key==='region')filters.dealer=''
+  if(key==='region')filters.dealer=filters.dealer.split('|').filter(dealer=>options('dealer').includes(dealer)).join('|')
   if(key==='province')filters.district=''
   if(key==='province'||key==='district')filters.commune=''
   focused.value=null
 }
 const filtered=computed(()=>{
   const term=search.value.trim().toLocaleLowerCase()
-  return records.value.filter(p=>fields.every(([k])=>!filters[k]||filters[k]===p[k])
+  return records.value.filter(p=>fields.every(([k])=>filterMatches(filters[k],p[k]))
     && (!term||[p.name,p.username,p.employee_id,p.staff_employee_id,p.reported_employee_id].some(v=>String(v||'').toLocaleLowerCase().includes(term))))
 })
 const coverage=computed(()=>({
@@ -81,7 +83,7 @@ const employees=computed(()=>{
 })
 const rosterPool=computed(()=>{
   const term=search.value.trim().toLocaleLowerCase()
-  return (s.data?.roster||[]).filter(r=>(!filters.region||r.region===filters.region)&&(!filters.dealer||r.dealer===filters.dealer)
+  return (s.data?.roster||[]).filter(r=>filterMatches(filters.region,r.region)&&filterMatches(filters.dealer,r.dealer)
     &&(!selected.value||r.telegram_id===selected.value)
     &&(!term||[r.name,r.username,r.telegram_id,r.employee_id].some(v=>String(v||'').toLocaleLowerCase().includes(term))))
 })
@@ -99,10 +101,10 @@ const missSaCount=computed(()=>Math.max(0,rosterPool.value.length-checkInSaCount
 const wrongPlanCount=computed(()=>events.value.filter(p=>p.wrong_plan).length)
 const groupPool=computed(()=>{
   const groups=(s.data?.groups||[]).filter(g=>{
-    if(filters.region&&g.region!==filters.region)return false
+    if(!filterMatches(filters.region,g.region))return false
     if(filters.dealer){
       const name=String(g.name||'').toUpperCase()
-      if(!name.includes(String(filters.dealer).toUpperCase()))return false
+      if(!filters.dealer.split('|').some(dealer=>name.includes(dealer.toUpperCase())))return false
     }
     return true
   })
@@ -212,7 +214,7 @@ const routes=computed(()=>{
   }
   return [...byScope.values()]
 })
-const origins=computed(()=>employee.value?routes.value.map(r=>r.origin).filter(Boolean):dealers.value.filter(d=>(!filters.region||d.region===filters.region)&&(!filters.dealer||d.dealer===filters.dealer)))
+const origins=computed(()=>employee.value?routes.value.map(r=>r.origin).filter(Boolean):dealers.value.filter(d=>filterMatches(filters.region,d.region)&&filterMatches(filters.dealer,d.dealer)))
 const fitKey=computed(()=>JSON.stringify([fromDate.value,toDate.value,selected.value,search.value,filters,events.value.length>0,origins.value]))
 const hasFilters=computed(()=>search.value||Object.values(filters).some(Boolean))
 function clear(){for(const [k] of fields)filters[k]='';search.value='';selected.value='';focused.value=null}
@@ -243,7 +245,7 @@ async function loadRoadRoutes(){
         const legIdx=hasOrigin?i:i-1
         legByEventId[st.id]=legIdx>=0&&legIdx<cached.legs_km.length?cached.legs_km[legIdx]:null
       })
-      next[key]={...cached,legByEventId}
+      next[key]={...cached,legByEventId,eventIds:validStops.map(st=>st.id)}
     }else{
       pending.push({key,sig,waypoints,validStops,hasOrigin})
     }
@@ -264,7 +266,7 @@ async function loadRoadRoutes(){
             const legIdx=item.hasOrigin?i:i-1
             legByEventId[st.id]=legIdx>=0&&legIdx<data.legs_km.length?data.legs_km[legIdx]:null
           })
-          next[item.key]={...data,legByEventId}
+          next[item.key]={...data,legByEventId,eventIds:item.validStops.map(st=>st.id)}
         }else{
           next[item.key]={available:false,coordinates:[],legs_km:[],total_km:null,legByEventId:{}}
         }
@@ -277,7 +279,7 @@ async function loadRoadRoutes(){
     if(run===roadSerial)roadLoading.value=false
   }
 }
-watch([selected,routes],loadRoadRoutes,{immediate:true})
+watch([selected,routes],loadRoadRoutes,{immediate:true,flush:'sync'})
 async function load(reset=false){
   const run=++serial,f=fromDate.value,t=toDate.value
   if(reset){records.value=[];reportRecords.value=[];missRecords.value=[];firstLoad.value=true;clear()}
@@ -319,9 +321,8 @@ function template(){
     <div class="map-filter-panel panel">
       <div class="map-filter-grid"><label class="day-field">From Date<input type="date" v-model="fromDate" :max="toDate||today"></label>
         <label class="day-field">To Date<input type="date" v-model="toDate" :min="fromDate" :max="today"></label>
-        <label v-for="[key,label] in fields.slice(0,2)" :key="key">{{label}}
-          <select :aria-label="label" :value="filters[key]" @change="changeFilter(key,$event.target.value)"><option value="">All {{({region:'regions',dealer:'dealers'})[key]}}</option>
-            <option v-for="v in options(key)" :key="v">{{v}}</option></select></label>
+        <div v-for="[key,label] in fields.slice(0,2)" :key="key" class="map-filter-field"><span>{{label}}</span>
+          <MapMultiSelect :label="label" :options="options(key)" :model-value="filters[key]" @update:model-value="changeFilter(key,$event)" /></div>
         <div class="map-search"><label for="employee-search">Search employee</label><div><Search :size="15"/><input id="employee-search" type="search" v-model="search" placeholder="Name, username, or ID"></div></div>
         <label v-for="[key,label] in fields.slice(2)" :key="key">{{label}}
         <select :aria-label="label" :value="filters[key]" @change="changeFilter(key,$event.target.value)"><option value="">All {{({region:'regions',dealer:'dealers',province:'provinces',district:'districts',commune:'communes'})[key]}}</option>
@@ -347,7 +348,7 @@ function template(){
         <div class="map-panel-head"><div class="map-heading"><MapPin :size="19"/><h2>Check-in map</h2></div>
           <div class="map-head-actions"><span v-if="fromDate===today&&toDate===today" class="map-live"><i/>{{s.preview?'Sample day':'Live · 30s'}}</span>
             <span v-else class="map-historical">Historical</span><button class="icon" aria-label="Refresh check-ins" :disabled="loading" @click="load()"><RefreshCw :size="15" :class="{spin:loading}"/></button></div></div>
-        <CheckinMap :events="events" :origins="origins" :road-routes="roadRoutes" :selected="selected" :focused="focused" :fit-key="fitKey" @select="selectEmployee" @focus="focused=$event"/>
+        <CheckinMap :events="events" :origins="origins" :road-routes="roadRoutes" :area-filters="filters" :selected="selected" :focused="focused" :fit-key="fitKey" @select="selectEmployee" @focus="focused=$event"/>
         <div class="map-footer"><span><i class="legend-stop"/>Outlet check-in</span><span><i class="legend-dealer"/>Dealer origin</span><span class="map-timezone">{{s.data.timezone}}</span></div>
       </div>
       <div class="route-panel">

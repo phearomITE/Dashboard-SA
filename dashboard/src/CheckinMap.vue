@@ -5,12 +5,23 @@ import 'leaflet/dist/leaflet.css'
 import {Crosshair,Layers3,Minus,Plus} from 'lucide-vue-next'
 import {useWorkspace} from './workspace'
 import brandLogo from './assets/chip-mong-foodbev.png'
+import {matchesAreaScope} from './map-area-scope'
 
-const props=defineProps({events:{type:Array,required:true},origins:{type:Array,required:true},roadRoutes:{type:Object,default:()=>({})},selected:String,fitKey:String,focused:Number})
+const props=defineProps({events:{type:Array,required:true},origins:{type:Array,required:true},roadRoutes:{type:Object,default:()=>({})},areaFilters:{type:Object,default:()=>({})},selected:String,fitKey:String,focused:Number})
 const emit=defineEmits(['select','focus'])
 const {request}=useWorkspace()
 const element=ref(null),mapType=ref('satellite'),areaError=ref(false),tileError=ref(false),showDealers=ref(true),showBoundary=ref(true)
 let map,geometry,labels,points,dealersLayer,road,satellite,observer,revision=0,viewportKey='',countryAreas
+let calculatedRoads=true
+let areasPromise,viewportRevision=0
+async function loadAreas(){
+  if(countryAreas)return countryAreas
+  try{
+    areasPromise||=request('live-map/areas')
+    countryAreas=await areasPromise
+    return countryAreas
+  }catch(error){areasPromise=null;throw error}
+}
 const cambodia=[[10.35,102.32],[14.69,107.64]]
 const inCambodia=p=>Number.isFinite(Number(p.lat))&&Number.isFinite(Number(p.lon))&&p.lat>=10.2&&p.lat<=14.8&&p.lon>=102.2&&p.lon<=107.8
 const fills=['#b8860b','#c87d1a','#a64b2a','#9c6f18','#c05828','#8f7a1e','#b5432a','#d19a24']
@@ -40,10 +51,45 @@ function repaint(){
     if(showDealers.value)L.marker(coord,{icon:dealerIcon(),title:'Dealer '+origin.dealer})
       .bindTooltip(plainLabel('Dealer · '+origin.region+' / '+origin.dealer)).addTo(dealersLayer)
   }
-  if(props.selected && props.roadRoutes){
+  if(props.selected&&!calculatedRoads){
+    const groups=new Map()
+    for(const stop of props.events.filter(inCambodia)){
+      const key=JSON.stringify([stop.region,stop.dealer])
+      if(!groups.has(key))groups.set(key,[])
+      groups.get(key).push(stop)
+    }
+    for(const stops of groups.values()){
+      stops.sort((a,b)=>String(a.at).localeCompare(String(b.at))||Number(a.id)-Number(b.id))
+      const first=stops[0]
+      const origin=props.origins.find(o=>o.region===first.region&&o.dealer===first.dealer&&inCambodia(o))
+      const locations=origin?[origin,...stops]:stops
+      for(let i=1;i<locations.length;i++){
+        L.polyline([[locations[i-1].lat,locations[i-1].lon],[locations[i].lat,locations[i].lon]],{color:'#17715a',weight:3,opacity:.9,dashArray:'6 5'})
+          .bindTooltip(plainLabel('Connection between recorded locations')).addTo(points)
+      }
+    }
+  }
+  if(props.selected && calculatedRoads && props.roadRoutes){
     for(const rr of Object.values(props.roadRoutes)){
-      if(rr&&rr.available&&Array.isArray(rr.coordinates)&&rr.coordinates.length>=2){
-        L.polyline(rr.coordinates,{color:'#17715a',weight:3.5,opacity:.92,interactive:false}).addTo(points)
+      const currentIds=new Set(props.events.map(p=>p.id))
+      if(rr&&rr.available&&rr.source!=='estimated'&&rr.eventIds?.length&&rr.eventIds.every(id=>currentIds.has(id))&&Array.isArray(rr.coordinates)&&rr.coordinates.length>=2){
+        L.polyline(rr.coordinates,{color:'#17715a',weight:3.5,opacity:.92,dashArray:rr.source==='estimated'?'7 6':null,interactive:false}).addTo(points)
+        // Routing engines snap GPS positions to nearby roads. Show that gap explicitly.
+        for(const stop of props.events.filter(p=>rr.eventIds.includes(p.id)&&inCambodia(p))){
+          const gps=L.latLng(Number(stop.lat),Number(stop.lon))
+          const pixel=map.latLngToLayerPoint(gps)
+          let nearest=null,distance=Infinity
+          for(let i=1;i<rr.coordinates.length;i++){
+            const projected=L.LineUtil.closestPointOnSegment(pixel,map.latLngToLayerPoint(rr.coordinates[i-1]),map.latLngToLayerPoint(rr.coordinates[i]))
+            const coord=map.layerPointToLatLng(projected)
+            const metres=gps.distanceTo(coord)
+            if(metres<distance){nearest=coord;distance=metres}
+          }
+          if(nearest&&distance>15){
+            L.polyline([[gps.lat,gps.lng],nearest],{color:'#17715a',weight:2,opacity:.7,dashArray:'3 5'})
+              .bindTooltip(plainLabel('Check-in GPS to calculated road')).addTo(points)
+          }
+        }
       }
     }
   }
@@ -64,10 +110,25 @@ function repaint(){
       .on('click',()=>{emit('select',p.employee_id);emit('focus',p.id)}).addTo(points)
   }
 }
-function fit(){
+async function fit(){
   if(!map)return
+  const run=++viewportRevision
   map.invalidateSize()
-  const coords=props.selected?[...props.events,...props.origins].filter(inCambodia).map(p=>[p.lat,p.lon]):[]
+  const scoped=Boolean(props.areaFilters.region||props.areaFilters.dealer)
+  if(scoped&&!props.selected){
+    try{
+      const data=await loadAreas()
+      if(!map||run!==viewportRevision)return
+      const features=data.features.filter(feature=>matchesAreaScope(feature.properties,props.areaFilters))
+      const bounds=L.geoJSON({type:'FeatureCollection',features}).getBounds()
+      if(bounds.isValid()){
+        map.fitBounds(bounds,{padding:[32,32],maxZoom:15,animate:false})
+        areas()
+        return
+      }
+    }catch{if(!map||run!==viewportRevision)return}
+  }
+  const coords=props.selected||scoped?[...props.events,...props.origins].filter(inCambodia).map(p=>[p.lat,p.lon]):[]
   if(!coords.length){map.fitBounds(cambodia,{animate:false});return}
   map.fitBounds(L.latLngBounds(coords),{padding:[42,42],maxZoom:15,animate:false})
 }
@@ -75,7 +136,8 @@ async function areas(){
   if(!map||(!showBoundary.value&&mapType.value!=='area'))return
   const run=++revision
   try{
-    const data=(countryAreas||=await request('live-map/areas'))
+    const allAreas=await loadAreas()
+    const data={type:'FeatureCollection',features:allAreas.features.filter(feature=>matchesAreaScope(feature.properties,props.areaFilters))}
     if(run!==revision || !map)return
     geometry.clearLayers();labels.clearLayers();areaError.value=false
     const isAreaMode=mapType.value==='area'
@@ -90,17 +152,28 @@ async function areas(){
       }),
       onEachFeature:(feat,lyr)=>{
         const pr=feat.properties||{}
-        lyr.bindTooltip(plainLabel([pr.name,pr.district,pr.province,pr.dealer].filter(Boolean).join(' · ')))
+        const title=document.createElement('div')
+        const name=document.createElement('strong');name.textContent=pr.name||pr.commune||''
+        title.append(name)
+        const details=document.createElement('div');details.textContent=[pr.district,pr.province,pr.dealer?'Dealer: '+pr.dealer:''].filter(Boolean).join(' · ')
+        title.append(details)
+        lyr.bindTooltip(title,{sticky:true})
+        lyr.bindPopup(title.cloneNode(true))
       }
     }).addTo(geometry)
-    if(isAreaMode){
+    if(isAreaMode||map.getZoom()>=9||((props.areaFilters.region||props.areaFilters.dealer)&&map.getZoom()>=8)){
       const bounds=map.getBounds(),placed=[]
       for(const feature of data.features){
-        const {center,name}=feature.properties
+        const {center,name,district,province}=feature.properties
+        if(!Array.isArray(center)||center.length<2)continue
         const coord=[center[1],center[0]], pixel=map.latLngToContainerPoint(coord)
-        if(!bounds.contains(coord)||placed.some(p=>Math.abs(p.x-pixel.x)<95 && Math.abs(p.y-pixel.y)<27))continue
+        if(!bounds.contains(coord)||placed.some(p=>Math.abs(p.x-pixel.x)<140 && Math.abs(p.y-pixel.y)<44))continue
         placed.push(pixel)
-        L.marker(coord,{pane:'boundaryLabels',interactive:false,keyboard:false,icon:L.divIcon({className:'map-area-name',html:plainLabel(name),iconSize:[110,22],iconAnchor:[55,11]})}).addTo(labels)
+        const label=document.createElement('div')
+        const commune=document.createElement('strong');commune.textContent=name||''
+        const detail=document.createElement('small');detail.textContent=[district?'District: '+district:'',province].filter(Boolean).join(' · ')
+        label.append(commune,detail)
+        L.marker(coord,{pane:'boundaryLabels',interactive:false,keyboard:false,icon:L.divIcon({className:'map-area-name',html:label,iconSize:[140,40],iconAnchor:[70,20]})}).addTo(labels)
       }
     }
   }catch{if(run===revision)areaError.value=true}
@@ -109,6 +182,7 @@ function syncBoundaryLayer(){
   if(!map)return
   if(showBoundary.value||mapType.value==='area'){
     if(!map.hasLayer(geometry))geometry.addTo(map)
+    if(!map.hasLayer(labels))labels.addTo(map)
     areas()
   }else{
     map.removeLayer(geometry);map.removeLayer(labels)
@@ -131,15 +205,29 @@ onMounted(()=>{
   road.on('tileerror',()=>{tileError.value=true})
   satellite=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,referrerPolicy:'strict-origin-when-cross-origin'})
   satellite.on('tileerror',()=>{tileError.value=true})
-  satellite.addTo(map);fit();map.on('moveend',()=>{if(mapType.value==='area')areas()});repaint();syncBoundaryLayer()
+  satellite.addTo(map);fit();map.on('moveend',areas);repaint();syncBoundaryLayer()
+  const routeControl=L.control({position:'bottomleft'})
+  routeControl.onAdd=()=>{
+    const box=L.DomUtil.create('div','map-route-control')
+    const select=document.createElement('select')
+    select.setAttribute('aria-label','Route display')
+    for(const [value,label] of [['roads','Calculated roads'],['connections','Check-in connections']]){
+      const option=document.createElement('option');option.value=value;option.textContent=label;select.append(option)
+    }
+    select.addEventListener('change',()=>{calculatedRoads=select.value==='roads';repaint()})
+    box.append(select);L.DomEvent.disableClickPropagation(box);L.DomEvent.disableScrollPropagation(box)
+    return box
+  }
+  routeControl.addTo(map)
   observer=new ResizeObserver(()=>{map?.invalidateSize();if(map&&!props.selected)fit()});observer.observe(element.value)
 })
 watch(()=>[props.events,props.origins,props.roadRoutes,props.selected,props.focused],repaint)
 watch(showDealers,repaint)
 watch(showBoundary,syncBoundaryLayer)
 watch(()=>props.fitKey,fit,{flush:'post'})
+watch(()=>[props.areaFilters.region,props.areaFilters.dealer],()=>{fit();syncBoundaryLayer()},{flush:'post'})
 watch(()=>props.focused,id=>{const p=props.events.find(r=>r.id===id);if(p && map)map.setView([p.lat,p.lon],Math.max(map.getZoom(),14),{animate:false})})
-onUnmounted(()=>{revision++;observer?.disconnect();map?.remove();map=null})
+onUnmounted(()=>{revision++;viewportRevision++;observer?.disconnect();map?.remove();map=null})
 </script>
 <template><div class="field-map">
   <div ref="element" class="map-canvas" role="region" aria-label="Interactive employee check-in map"></div>

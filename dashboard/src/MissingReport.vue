@@ -23,6 +23,7 @@ const matchRow=r=>{
 }
 const totalSa=computed(()=>(s.data?.roster||[]).filter(matchRow).length)
 const filtered=computed(()=>rows.value.filter(matchRow))
+const missingSa=computed(()=>new Set(filtered.value.filter(r=>r.total_miss>0).map(r=>r.telegram_id)).size)
 const totals=computed(()=>filtered.value.reduce((a,r)=>({
   visit:a.visit+r.total_visit,
   miss:a.miss+r.total_miss,
@@ -54,7 +55,15 @@ function exportReasonModalCsv(){
 async function load(){
   if(!from.value||!to.value||from.value>to.value){error.value='Choose a valid From and To date.';return}
   const run=++serial;busy.value=true;error.value=''
-  try{const result=await request('missing-report?'+new URLSearchParams({from_date:from.value,to_date:to.value}));if(run===serial)rows.value=result.rows}
+  try{
+    const result=await request('missing-report?'+new URLSearchParams({from_date:from.value,to_date:to.value}))
+    if(run===serial)rows.value=result.rows.map(row=>({
+      ...row,
+      total_visit:Number(row.total_visit)||0,
+      total_miss:Number(row.total_miss??row.miss_count)||0,
+      reasons:(row.reasons??[]).map(reason=>typeof reason==='string'?reason:reason?.text).filter(Boolean)
+    }))
+  }
   catch(e){if(run===serial)error.value=e.message}finally{if(run===serial)busy.value=false}
 }
 let pollTimer=null
@@ -128,7 +137,7 @@ function exportCsv(){
   <p v-if="error" class="error-banner" role="alert">{{error}}</p>
   <div class="miss-summary">
     <div><small>Total SA</small><strong>{{totalSa}}</strong></div>
-    <div><small>SA Miss Report</small><strong>{{filtered.length}}</strong></div>
+    <div><small>SA Miss Report</small><strong>{{missingSa}}</strong></div>
     <div><small>Total Visit · pins</small><strong>{{totals.visit}}</strong></div>
     <div><small>Total Miss · alerts</small><strong>{{totals.miss}}</strong></div>
     <button type="button" class="miss-card-btn" @click="openReasonModal('written')"><small>Written reasons</small><strong>{{totals.reasons}}</strong><span>Click to view detail ↗</span></button>
