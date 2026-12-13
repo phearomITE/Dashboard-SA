@@ -356,8 +356,12 @@ export default {
             ? env.DB.prepare(item)
             : env.DB.prepare(item.sql).bind(...(Array.isArray(item.params) ? item.params : []))
         );
-        await env.DB.batch(prepared);
-        return jsonResponse({ ok: true, executed: prepared.length });
+        const results = await env.DB.batch(prepared);
+        return jsonResponse({
+          ok: true, executed: prepared.length,
+          changes: results.reduce((sum, result) => sum + Number(result.meta?.changes || 0), 0),
+          rows_written: results.reduce((sum, result) => sum + Number(result.meta?.rows_written || 0), 0),
+        });
       }
       if (path === "/cf-kv-upload" && method === "POST") {
         const token = request.headers.get("X-Sync-Secret") || "";
@@ -513,7 +517,7 @@ export default {
           if (reqClone && env.ASSETS_KV && /exceeded D1's free tier/i.test(String(crudErr?.message || crudErr))) {
             const rawBody = await reqClone.text().catch(() => "");
             const qKey = `_d1_q:crud:${Date.now()}:${Math.floor(Math.random() * 1e6).toString(36)}`;
-            await env.ASSETS_KV.put(qKey, JSON.stringify({ method, path, search: url.search, body: rawBody }), { expirationTtl: 86400 * 7 }).catch(() => {});
+            await env.ASSETS_KV.put(qKey, JSON.stringify({ method, path, search: url.search, body: rawBody }), { expirationTtl: 86400 * 7 });
             return jsonResponse({ ok: true, queued: true, message: "Saved to queue — will sync to D1 automatically when quota resets." }, 200);
           }
           throw crudErr;
@@ -532,9 +536,8 @@ export default {
       return new Response("Not Found", { status: 404 });
     } catch (err) {
       ctx.waitUntil(sendHermesAlert(env.DB, env, path.startsWith("/telegram") ? "telegram" : "dashboard_api", err?.stack || err?.message || String(err)));
-      // Never return 500 to Telegram webhook — returning 500 causes Telegram to queue and replay a massive retry storm later
       if (path.startsWith("/telegram")) {
-        return new Response("ok", { status: 200 });
+        return new Response("Temporary storage failure. Retry delivery.", { status: 503 });
       }
       return jsonResponse({ detail: String(err?.message || err) }, 500);
     }

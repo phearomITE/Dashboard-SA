@@ -61,10 +61,14 @@ async function getTgRoutePlan(env, ym) {
 }
 
 async function enqueueKvFallback(env, kind, rec) {
-  if (!env?.ASSETS_KV) return;
-  const rand = Math.floor(Math.random() * 1e6).toString(36);
-  const key = `_d1_q:${kind}:${Date.now()}:${rand}`;
-  await env.ASSETS_KV.put(key, JSON.stringify(rec), { expirationTtl: 86400 * 7 }).catch(() => {});
+  if (env.RECOVERY_REPLAY) throw new Error("Recovery replay deferred until D1 accepts writes");
+  if (!env?.ASSETS_KV) throw new Error("Recovery storage is unavailable");
+  const identity = kind === "update" ? rec.update.update_id
+    : kind === "rep" ? `${rec.gid}:${rec.tid}:${rec.msgIdNum}`
+    : `${rec.gid}:${rec.tid}:${rec.updateId || rec.nowIso}`;
+  if (identity == null) throw new Error("Recovery record has no stable identity");
+  const key = `_d1_q:${kind}:${identity}`;
+  await env.ASSETS_KV.put(key, JSON.stringify(rec), { expirationTtl: 86400 * 7 });
 }
 
 async function replayKvQueueToD1(db, env) {
@@ -76,23 +80,23 @@ async function replayKvQueueToD1(db, env) {
     let replayed = 0;
     for (const k of keys) {
       const rec = await env.ASSETS_KV.get(k.name, "json").catch(() => null);
-      if (!rec) {
-        await env.ASSETS_KV.delete(k.name).catch(() => {});
-        continue;
-      }
+      if (!rec) continue;
       if (k.name.startsWith("_d1_q:pin:")) {
         await db
           .prepare(
             `INSERT INTO pin_history
              (telegram_user_id, group_id, group_name, name, username, lat, lon, map_link, pinned_at, event_at, outlet_name, reported_employee_id, telegram_update_id, region, dealer, province, district, commune, geo_checked, leg_km, window_start, window_end)
              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?
-             WHERE NOT EXISTS (SELECT 1 FROM pin_history WHERE group_id = ? AND telegram_user_id = ? AND pinned_at = ?)`
+              WHERE NOT EXISTS (
+                SELECT 1 FROM pin_history WHERE group_id = ? AND telegram_user_id = ?
+                  AND (telegram_update_id = ? OR (telegram_update_id IS NULL AND pinned_at = ? AND lat = ? AND lon = ?))
+              )`
           )
           .bind(
             rec.tid, rec.gid, rec.gname, rec.fullName, rec.uname, rec.lat, rec.lon, rec.map_link,
             rec.nowIso, rec.nowIso, rec.outlet_name, rec.reported_emp, rec.updateId,
             rec.region, rec.dealer, rec.prov, rec.dist, rec.comm, rec.legKm || 0.01,
-            rec.winStart, rec.winEnd, rec.gid, rec.tid, rec.nowIso
+            rec.winStart, rec.winEnd, rec.gid, rec.tid, rec.updateId ?? null, rec.nowIso, rec.lat, rec.lon
           )
           .run();
       } else if (k.name.startsWith("_d1_q:rep:")) {
@@ -109,6 +113,16 @@ async function replayKvQueueToD1(db, env) {
             rec.nowIso, rec.winStart, rec.winEnd, rec.gid, rec.tid, rec.msgIdNum
           )
           .run();
+      } else if (k.name.startsWith("_d1_q:update:")) {
+        const headers = { "Content-Type": "application/json" };
+        if (env.TELEGRAM_WEBHOOK_SECRET) headers["X-Telegram-Bot-Api-Secret-Token"] = env.TELEGRAM_WEBHOOK_SECRET;
+        const request = new Request("https://recovery.invalid/telegram/webhook", {
+          method: "POST", headers, body: JSON.stringify(rec.update),
+        });
+        const response = await ingestTelegramWebhook(request, db, {
+          ...env, RECOVERY_REPLAY: true, RECOVERY_REASON: Boolean(rec.recoverReason),
+        });
+        if (!response.ok) throw new Error("Recovered Telegram update was rejected");
       } else if (k.name.startsWith("_d1_q:crud:")) {
         const fakeUrl = new URL(`https://dashboard-sa.dashboard-sa-kh.workers.dev${rec.path}${rec.search || ""}`);
         const fakeReq = new Request(fakeUrl.toString(), {
@@ -116,14 +130,20 @@ async function replayKvQueueToD1(db, env) {
           headers: { "Content-Type": "application/json" },
           body: rec.method !== "GET" && rec.method !== "DELETE" ? rec.body || "{}" : undefined,
         });
-        await handleCrudMutation(fakeReq, fakeUrl, db, env);
+        const response = await handleCrudMutation(fakeReq, fakeUrl, db, env);
+        if (!response?.ok) throw new Error("Deferred dashboard operation was rejected");
+      } else {
+        continue;
       }
-      await env.ASSETS_KV.delete(k.name).catch(() => {});
+      await env.ASSETS_KV.delete(k.name);
       replayed += 1;
     }
     return replayed;
-  } catch {
-    // D1 still locked — leave items safely in KV for next 5-min cron tick
+  } catch (error) {
+    console.warn(JSON.stringify({
+      component: "d1_recovery", status: "deferred",
+      cause: /quota|daily.*limit|exceeded/i.test(String(error?.message || error)) ? "quota" : "storage_or_record",
+    }));
     return 0;
   }
 }
@@ -794,6 +814,34 @@ async function saveMissingReason(db, env, msg, text) {
 }
 
 export async function handleTelegramWebhook(request, db, env) {
+  if (env.TELEGRAM_WEBHOOK_SECRET &&
+      request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.TELEGRAM_WEBHOOK_SECRET) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  const backup = request.clone();
+  try {
+    return await ingestTelegramWebhook(request, db, env);
+  } catch {
+    try {
+      const update = await backup.json();
+      if (!Number.isSafeInteger(update?.update_id)) throw new Error("Invalid Telegram update ID");
+      const msg = update.message || update.edited_message;
+      const text = String(msg?.text || "").trim();
+      if (!msg || msg.from?.is_bot || text.startsWith("/")) {
+        throw new Error("Interactive operations require redelivery");
+      }
+      const recoverReason = Boolean(text && !text.startsWith("/") && !msg?.location &&
+        !msg?.photo && !looksLikeSaleForm(text));
+      await enqueueKvFallback(env, "update", { update, recoverReason });
+      return new Response("queued", { status: 200 });
+    } catch {
+      console.error(JSON.stringify({ component: "telegram_recovery", status: "not_persisted", retry: true }));
+      return new Response("Temporary storage failure. Retry delivery.", { status: 503 });
+    }
+  }
+}
+
+async function ingestTelegramWebhook(request, db, env) {
   if (env.TELEGRAM_WEBHOOK_SECRET) {
     const hdr = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
     if (hdr !== env.TELEGRAM_WEBHOOK_SECRET) {
@@ -844,7 +892,8 @@ export async function handleTelegramWebhook(request, db, env) {
   const todayKeyStr = localTodayStr(localDt);
   const missedMemKey = `${todayKeyStr}:${gid}:${tid}`;
   const isMissingReason = Boolean(
-    gid < 0 && cleanReason && cleanReason.length >= 2 && (hasVoice || isReplyToBot || MEM_MISSED_TODAY.has(missedMemKey))
+    gid < 0 && cleanReason && cleanReason.length >= 2 &&
+    (hasVoice || isReplyToBot || MEM_MISSED_TODAY.has(missedMemKey) || env.RECOVERY_REASON)
   );
 
   // Skip casual group chatter/stickers/reactions with 0 D1 reads
@@ -881,7 +930,7 @@ export async function handleTelegramWebhook(request, db, env) {
     const albumKey = msg.media_group_id ? `${gid}:${tid}:${msg.media_group_id}` : null;
     const isEdit = Boolean(update.edited_message);
     let existing = null;
-    if (isEdit) {
+    if (isEdit || env.RECOVERY_REPLAY) {
       const todayStart = `${localTodayStr(localDt)}T00:00:00`;
       existing = await db
         .prepare(`SELECT id FROM sale_photo_reports WHERE submitted_at >= ? AND group_id = ? AND telegram_user_id = ? AND telegram_message_id = ? LIMIT 1`)
@@ -946,13 +995,14 @@ export async function handleTelegramWebhook(request, db, env) {
     const lat = Number(msg.location.latitude);
     const lon = Number(msg.location.longitude);
     const updateId = update.update_id ? Number(update.update_id) : null;
-    const dup = updateId ? MEM_TG_UPD.has(updateId) : false;
+    let dup = !env.RECOVERY_REPLAY && updateId ? MEM_TG_UPD.has(updateId) : false;
+    if (env.RECOVERY_REPLAY && updateId) {
+      dup = Boolean(await db.prepare(
+        `SELECT id FROM pin_history WHERE pinned_at >= ? AND group_id = ? AND telegram_user_id = ? AND telegram_update_id = ? LIMIT 1`
+      ).bind(`${todayKeyStr}T00:00:00`, gid, tid, updateId).first());
+    }
     if (!dup) {
-      if (updateId) {
-        if (MEM_TG_UPD.size > 5000) MEM_TG_UPD.clear();
-        MEM_TG_UPD.add(updateId);
-      }
-      const [prov, dist, comm] = await resolveGeoFromD1(db, env, lat, lon);
+      const [prov, dist, comm] = await resolveGeoFromD1(db, env, lat, lon).catch(() => ["", "", ""]);
       const linkedCaption = sameReply ? String(replied?.caption || replied?.text || "") : "";
       const details = looksLikeSaleForm(linkedCaption) ? reportDetails(linkedCaption) : {};
       const todayKey = localTodayStr(localDt);
@@ -1012,6 +1062,10 @@ export async function handleTelegramWebhook(request, db, env) {
           updateId, region: region || null, dealer: dealer || null,
           prov: prov || null, dist: dist || null, comm: comm || null, legKm, winStart, winEnd,
         });
+      }
+      if (updateId) {
+        if (MEM_TG_UPD.size > 5000) MEM_TG_UPD.clear();
+        MEM_TG_UPD.add(updateId);
       }
       const lastPinUpd = MEM_SA_PIN_UPD.get(`${gid}:${tid}`) || 0;
       if (Date.now() - lastPinUpd >= 300000) {
@@ -1095,14 +1149,12 @@ export async function handleTelegramWebhook(request, db, env) {
          ORDER BY missed_at DESC, id DESC LIMIT 1`
       )
       .bind(todayStart, gid, tid)
-      .first()
-      .catch(() => null);
+      .first();
     if (openAlert?.id) {
       await db
         .prepare(`UPDATE missing_sale_photo_alerts SET reason_text = ?, reason_submitted_at = ? WHERE id = ?`)
         .bind(cleanReason.slice(0, 500), nowIso, openAlert.id)
-        .run()
-        .catch(() => {});
+        .run();
       MEM_MISSED_TODAY.delete(missedMemKey);
     }
   }
@@ -1142,8 +1194,8 @@ async function ensureD1Indexes(db, env) {
 }
 
 export async function handleCronScheduled(db, env) {
-  await ensureD1Indexes(db, env);
   await replayKvQueueToD1(db, env);
+  await ensureD1Indexes(db, env);
   const now = localNowDate();
   const today = localTodayStr(now);
   const hour = now.getUTCHours();

@@ -67,3 +67,5 @@ jobs:
           for f in cloudflare-worker/*.js; do
             node --check "$f"
           done
+      - name: Validate quota recovery and redelivery
+        run: node scripts/validate_cloudflare_recovery.mjs

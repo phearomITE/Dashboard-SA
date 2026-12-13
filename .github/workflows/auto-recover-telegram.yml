@@ -1,9 +1,16 @@
-name: Auto Recover Telegram SA History to Cloudflare D1
+name: Daily SA Telegram Recovery (07:10 ICT)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sa-telegram-history-recovery
+  cancel-in-progress: false
 
 on:
   schedule:
-    # Runs daily at 00:15 UTC = 07:15 AM Cambodia Time (ICT), right after Cloudflare D1 daily reset
-    - cron: "15 0 * * *"
+    # D1 daily quotas reset at 07:00 ICT. Start recovery ten minutes later.
+    - cron: "10 0 * * *"
   workflow_dispatch:
     inputs:
       window:
@@ -14,6 +21,7 @@ on:
 jobs:
   recover:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,15 +34,22 @@ jobs:
       - name: Install Telethon & python-dotenv
         run: pip install telethon python-dotenv
 
-      - name: Run Telethon History Recovery -> Cloudflare D1
+      - name: Recover SA history into Cloudflare D1
         env:
           TELETHON_API_ID: ${{ secrets.TELETHON_API_ID }}
           TELETHON_API_HASH: ${{ secrets.TELETHON_API_HASH }}
           TELETHON_STRING_SESSION: ${{ secrets.TELETHON_STRING_SESSION }}
           SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
+          RECOVERY_WINDOW: ${{ inputs.window || '' }}
         run: |
-          if [ -n "${{ github.event.inputs.window }}" ]; then
-            python scripts/recover_to_cloudflare_d1.py --window "${{ github.event.inputs.window }}"
+          for key in TELETHON_API_ID TELETHON_API_HASH TELETHON_STRING_SESSION SYNC_SECRET; do
+            if [ -z "${!key}" ]; then
+              echo "::error::Missing GitHub Actions secret $key."
+              exit 1
+            fi
+          done
+          if [ -n "$RECOVERY_WINDOW" ]; then
+            python scripts/recover_to_cloudflare_d1.py --window "$RECOVERY_WINDOW"
           else
-            python scripts/recover_to_cloudflare_d1.py --yesterday
+            python scripts/recover_to_cloudflare_d1.py --yesterday --lookback-days 7 --max-rows-written 20000
           fi
