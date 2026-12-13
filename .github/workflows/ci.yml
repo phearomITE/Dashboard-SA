@@ -69,3 +69,6 @@ jobs:
           done
       - name: Validate quota recovery and redelivery
         run: node scripts/validate_cloudflare_recovery.mjs
+
+      - name: Validate overview analytics
+        run: node scripts/validate_dashboard_analytics.mjs

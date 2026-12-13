@@ -639,6 +639,35 @@ async function loadRoutePlan(env, ym) {
   return data || null;
 }
 
+export function isWrongRoutePlan(routePlan, villageGrid, {employeeId, fallbackEmployeeId, at, commune, lat, lon}) {
+    const empPlan = routePlan?.plans?.[employeeId] || routePlan?.plans?.[fallbackEmployeeId] || null;
+    const dayNum = String(Number(String(at || "").slice(8, 10)) || "");
+    const dayPlan = empPlan?.days?.[dayNum] || null;
+    const plannedCommunes = Array.isArray(dayPlan?.c) ? dayPlan.c : [];
+    const normComBase = (s) =>
+      String(s || "")
+        .trim()
+        .toLowerCase()
+        .replace(/\b(ti\s*(muoy|pir|bei|buon|pram|prammuoy)|[1-9])\b/g, "")
+        .replace(/[^a-z0-9]+/g, "");
+    const vInfo = findNearestVillage(villageGrid, lat, lon);
+    const actualComm = normComBase(commune || vInfo?.commune_en);
+    const rawPlanNorm = String(dayPlan?.raw || "").replace(/[\s\u200b]+/g, "");
+    const vilKmNorm = String(vInfo?.village_km || "").replace(/[\s\u200b]+/g, "");
+    const matchedByVillage = Boolean(vilKmNorm && vilKmNorm.length >= 2 && rawPlanNorm.includes(vilKmNorm));
+    return Boolean(
+      dayPlan &&
+        !dayPlan.off &&
+        !matchedByVillage &&
+        plannedCommunes.length > 0 &&
+        actualComm &&
+        !plannedCommunes.some((c) => {
+          const pc = normComBase(c);
+          return pc === actualComm || (pc.length >= 4 && actualComm.length >= 4 && (pc.includes(actualComm) || actualComm.includes(pc)));
+        })
+    );
+}
+
 export async function handleLiveMap(db, day, fromDate, toDate, env = null) {
   const { now, startDay, endDay, startIso, endIso } = clampDateRange(fromDate || day, toDate || day);
   const planYm = String(endDay || startDay || "").slice(0, 7);
@@ -884,7 +913,7 @@ export async function handleRoadRoute(body) {
   };
 }
 
-export async function handleAnalytics(db, days = 7, fromDate = null, toDate = null) {
+export async function handleAnalytics(db, days = 7, fromDate = null, toDate = null, env = null) {
   const now = localNowDate();
   const today = localTodayStr(now);
   let startDay;
@@ -907,9 +936,10 @@ export async function handleAnalytics(db, days = 7, fromDate = null, toDate = nu
 
   const [pinsRes, repsRes, alertsRes, rosterRes, alUsersRes] = await db.batch([
     db.prepare(
-      `SELECT substr(COALESCE(event_at, pinned_at), 1, 10) AS d, group_name, region, dealer, telegram_user_id, COUNT(*) AS n
+      `SELECT substr(COALESCE(event_at, pinned_at), 1, 10) AS d, group_name, region, dealer, telegram_user_id,
+              reported_employee_id, commune, lat, lon, COUNT(*) AS n
        FROM pin_history WHERE group_id < 0 AND pinned_at >= ? AND pinned_at < ?
-       GROUP BY d, group_name, region, dealer, telegram_user_id`
+       GROUP BY d, group_name, region, dealer, telegram_user_id, reported_employee_id, commune, lat, lon`
     ).bind(startIso, endIso),
     db.prepare(
       `SELECT substr(submitted_at, 1, 10) AS d, group_name, COUNT(*) AS n
@@ -923,14 +953,19 @@ export async function handleAnalytics(db, days = 7, fromDate = null, toDate = nu
        FROM missing_sale_photo_alerts WHERE group_id < 0 AND missed_at >= ? AND missed_at < ?
        GROUP BY d, group_name, region, dealer`
     ).bind(startIso, endIso),
-    db.prepare(`SELECT telegram_user_id, region, dealer FROM sa_list WHERE is_deleted = 0 AND is_active = 1`),
+    db.prepare(`SELECT telegram_user_id, employee_id, region, dealer FROM sa_list WHERE is_deleted = 0 AND is_active = 1`),
     db.prepare(
       `SELECT telegram_user_id, group_name, region, dealer, alert_pause_start, alert_paused_until
        FROM sa_users WHERE is_from_list = 1 AND alert_paused_until IS NOT NULL AND alert_paused_until >= ?`
     ).bind(startIso),
-  ]);
 
-  const series = Object.fromEntries(dates.map((d) => [d, { date: d, reports: 0, pins: 0, alerts: 0, al: 0 }]));
+  ]);
+  const months = [...new Set(dates.map(d => d.slice(0, 7)))];
+  const plans = new Map(await Promise.all(months.map(async ym => [ym, await loadRoutePlan(env, ym)])));
+  const villageGrid = [...plans.values()].some(Boolean) ? await loadVillageGrid(env) : null;
+  const employeeIds = new Map((rosterRes.results || []).map(r => [Number(r.telegram_user_id), String(r.employee_id || '').trim()]));
+
+  const series = Object.fromEntries(dates.map((d) => [d, { date: d, reports: 0, pins: 0, alerts: 0, al: 0, wrong_plan: 0, less_visit: 0, over_visit: 0 }]));
   const regional = new Map();
   const dailyScope = new Map();
   const ensureReg = (reg) => {
@@ -941,7 +976,7 @@ export async function handleAnalytics(db, days = 7, fromDate = null, toDate = nu
   };
   const ensureScope = (d, reg, dlr) => {
     const k = `${d}|${reg}|${dlr}`;
-    if (!dailyScope.has(k)) dailyScope.set(k, { date: d, region: reg, dealer: dlr, checkin: 0, reports: 0, miss: 0, al: 0 });
+    if (!dailyScope.has(k)) dailyScope.set(k, { date: d, region: reg, dealer: dlr, checkin: 0, reports: 0, miss: 0, al: 0, wrong_plan: 0, less_visit: 0, over_visit: 0 });
     return dailyScope.get(k);
   };
 
@@ -965,6 +1000,7 @@ export async function handleAnalytics(db, days = 7, fromDate = null, toDate = nu
     return [reg, dlr];
   };
 
+  const staffDays = new Map();
   const activeByDayScope = new Map();
   const uniqueVisitors = new Set();
   for (const r of pinsRes.results || []) {
@@ -973,12 +1009,36 @@ export async function handleAnalytics(db, days = 7, fromDate = null, toDate = nu
     if (series[r.d]) series[r.d].pins += n;
     ensureReg(reg).pins += n;
     ensureScope(r.d, reg, dlr).checkin += n;
+    if (r.telegram_user_id && series[r.d]) {
+      const key = `${r.d}|${r.telegram_user_id}|${reg}|${dlr}`;
+      if (!staffDays.has(key)) staffDays.set(key, {date:r.d, reg, dlr, n:0});
+      staffDays.get(key).n += n;
+    }
     const ak = `${r.d}|${reg}|${dlr}`;
     if (!activeByDayScope.has(ak)) activeByDayScope.set(ak, new Set());
     if (r.telegram_user_id) {
       const uidNum = Number(r.telegram_user_id);
       activeByDayScope.get(ak).add(uidNum);
       uniqueVisitors.add(uidNum);
+    }
+  }
+
+  for (const r of staffDays.values()) {
+    const metric = r.n < 25 ? 'less_visit' : 'over_visit';
+    series[r.date][metric] += 1;
+    ensureScope(r.date, r.reg, r.dlr)[metric] += 1;
+  }
+  for (const r of pinsRes.results || []) {
+    if (!series[r.d]) continue;
+    const fallbackEmployeeId = employeeIds.get(Number(r.telegram_user_id)) || String(r.telegram_user_id || '');
+    if (isWrongRoutePlan(plans.get(r.d.slice(0,7)), villageGrid, {
+      employeeId: String(r.reported_employee_id || '').trim() || fallbackEmployeeId,
+      fallbackEmployeeId, at: r.d, commune: r.commune, lat: Number(r.lat), lon: Number(r.lon)
+    })) {
+      const [reg,dlr] = resolveScope(r.group_name,r.region,r.dealer,r.telegram_user_id);
+      const n = Number(r.n || 0);
+      series[r.d].wrong_plan += n;
+      ensureScope(r.d,reg,dlr).wrong_plan += n;
     }
   }
 
@@ -1040,6 +1100,11 @@ export async function handleAnalytics(db, days = 7, fromDate = null, toDate = nu
   }
 
   return {
+    schema_version: 2,
+    visit_threshold: 25,
+    visit_unit: "employee-days with check-ins (per region/dealer)",
+    wrong_plan_available: [...plans.values()].some(Boolean),
+    wrong_plan_missing_months: months.filter(ym => !plans.get(ym)),
     series: Object.values(series),
     previous: {},
     regional: [...regional.values()].sort((a, b) => a.region.localeCompare(b.region)),

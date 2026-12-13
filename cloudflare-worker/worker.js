@@ -467,7 +467,8 @@ export default {
             db,
             url.searchParams.get("days") || 7,
             url.searchParams.get("from_date"),
-            url.searchParams.get("to_date")
+            url.searchParams.get("to_date"),
+            env
           )
         );
       }

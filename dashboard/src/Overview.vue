@@ -16,11 +16,15 @@ const panels=reactive({
   checkin:{period:'daily',groupBy:'region',region:'',dealer:''},
   miss:{period:'daily',groupBy:'region',region:'',dealer:''},
   al:{period:'daily',groupBy:'region',region:'',dealer:''},
+  wrong_plan:{period:'daily',groupBy:'region',region:'',dealer:''},
+  less_visit:{period:'daily',groupBy:'region',region:'',dealer:''},
+  over_visit:{period:'daily',groupBy:'region',region:'',dealer:''},
 })
 
 const scopeRows=computed(()=>s.metrics?.daily_scope||[])
 const allRegions=computed(()=>{
   const regs=new Set([
+    ...Array.from({length:8},(_,i)=>`R${i+1}`),
     ...(s.data?.roster||[]).map(r=>r.region),
     ...scopeRows.value.map(r=>r.region),
   ].filter(Boolean))
@@ -59,7 +63,7 @@ const trendSeries=computed(()=>{
   const buckets=new Map()
   for(const d of baseSeries){
     const key=bucketKey(d.date,trendPeriod.value)
-    if(key&&!buckets.has(key))buckets.set(key,{date:key,label:bucketLabel(key,trendPeriod.value),pins:0,alerts:0,al:0,reports:0})
+    if(key&&!buckets.has(key))buckets.set(key,{date:key,label:bucketLabel(key,trendPeriod.value),pins:0,alerts:0,al:0,reports:0,wrong_plan:0,less_visit:0,over_visit:0})
   }
   const hasFilter=Boolean(trendRegion.value||trendDealer.value)
   if(!hasFilter&&!scopeRows.value.length){
@@ -67,14 +71,14 @@ const trendSeries=computed(()=>{
       const key=bucketKey(d.date,trendPeriod.value)
       const b=buckets.get(key)
       if(!b)continue
-      b.pins+=d.pins||0; b.alerts+=d.alerts||0; b.al+=d.al||0; b.reports+=d.reports||0
+      b.pins+=d.pins||0; b.alerts+=d.alerts||0; b.al+=d.al||0; b.reports+=d.reports||0; for(const k of ['wrong_plan','less_visit','over_visit']) b[k]+=Number(d[k]||0)
     }
   }else if(!hasFilter){
     for(const d of baseSeries){
       const key=bucketKey(d.date,trendPeriod.value)
       const b=buckets.get(key)
       if(!b)continue
-      b.pins+=d.pins||0; b.alerts+=d.alerts||0; b.al+=d.al||0; b.reports+=d.reports||0
+      b.pins+=d.pins||0; b.alerts+=d.alerts||0; b.al+=d.al||0; b.reports+=d.reports||0; for(const k of ['wrong_plan','less_visit','over_visit']) b[k]+=Number(d[k]||0)
     }
   }else{
     for(const row of scopeRows.value){
@@ -82,8 +86,8 @@ const trendSeries=computed(()=>{
       if(trendDealer.value&&row.dealer!==trendDealer.value)continue
       const key=bucketKey(row.date,trendPeriod.value)
       let b=buckets.get(key)
-      if(!b){b={date:key,label:bucketLabel(key,trendPeriod.value),pins:0,alerts:0,al:0,reports:0};buckets.set(key,b)}
-      b.pins+=row.checkin||0; b.alerts+=row.miss||0; b.al+=row.al||0; b.reports+=row.reports||0
+      if(!b){b={date:key,label:bucketLabel(key,trendPeriod.value),pins:0,alerts:0,al:0,reports:0,wrong_plan:0,less_visit:0,over_visit:0};buckets.set(key,b)}
+      b.pins+=row.checkin||0; b.alerts+=row.miss||0; b.al+=row.al||0; b.reports+=row.reports||0; for(const k of ['wrong_plan','less_visit','over_visit']) b[k]+=Number(row[k]||0)
     }
   }
   return [...buckets.values()].sort((a,b)=>a.date.localeCompare(b.date))
@@ -93,29 +97,14 @@ const trendLines=[
   {key:'pins',label:'Check In',color:'#0353a4',fill:true},
   {key:'alerts',label:'Miss Report',color:'#d96b43'},
   {key:'al',label:'Annual Leave (AL)',color:'#6366f1',dashed:true},
+  {key:'wrong_plan',label:'Wrong Plan',color:'#db2777'},
+  {key:'less_visit',label:'Less Visit (<25)',color:'#ea580c'},
+  {key:'over_visit',label:'Over Visit (≥25)',color:'#15803d'},
 ]
-
-const mixPie=computed(()=>{
-  const sums=trendSeries.value.reduce((a,b)=>({checkin:a.checkin+b.pins,miss:a.miss+b.alerts,al:a.al+b.al}),{checkin:0,miss:0,al:0})
-  const items=[
-    {label:'Check In',value:sums.checkin,color:'#0353a4'},
-    {label:'Miss Report',value:sums.miss,color:'#d96b43'},
-    {label:'Annual Leave (AL)',value:sums.al,color:'#6366f1'},
-  ].filter(x=>x.value>0)
-  const total=items.reduce((n,x)=>n+x.value,0)
-  let offset=0
-  const slices=items.map(x=>{
-    const pct=total?(x.value/total)*100:0
-    const slice={...x,from:offset,pct,pctLabel:Math.round(pct*10)/10}
-    offset+=pct
-    return slice
-  })
-  return {total,slices,sums}
-})
 
 function buildPerformance(metricKey){
   const cfg=panels[metricKey]
-  const byScope=new Map()
+  const byScope=new Map(cfg.groupBy==='region' ? Array.from({length:8},(_,i)=>[`R${i+1}`,0]) : [])
   const byBucketScope=new Map()
   let total=0
   for(const row of scopeRows.value){
@@ -132,9 +121,7 @@ function buildPerformance(metricKey){
     byBucketScope.get(bsKey).value+=val
   }
   const sortedScopes=[...byScope.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))
-  const top=sortedScopes.slice(0,7)
-  const otherVal=sortedScopes.slice(7).reduce((n,[,v])=>n+v,0)
-  if(otherVal>0)top.push(['Other',otherVal])
+  const top=cfg.groupBy==='region' ? sortedScopes.sort((a,b)=>a[0].localeCompare(b[0])) : sortedScopes
   let offset=0
   const slices=top.map(([label,value],i)=>{
     const pct=total?(value/total)*100:0
@@ -152,6 +139,7 @@ const perfSections=computed(()=>[
   {key:'checkin',title:'Performance Check In',subtitle:'Location check-ins by Region & Dealer',valueLabel:'Check In',icon:MapPin,color:'#0353a4',data:buildPerformance('checkin')},
   {key:'miss',title:'Performance Miss Report',subtitle:'Missing report alerts by Region & Dealer',valueLabel:'Miss Report',icon:BellRing,color:'#d96b43',data:buildPerformance('miss')},
   {key:'al',title:'Performance AL',subtitle:'Annual Leave by Region & Dealer',valueLabel:'Total AL',icon:CalendarDays,color:'#6366f1',data:buildPerformance('al')},
+  ...[ ['wrong_plan','Wrong Plan','#db2777','Off-plan check-ins'], ['less_visit','Less Visit (<25)','#ea580c','Employee-days with 1–24 check-ins'], ['over_visit','Over Visit (≥25)','#15803d','Employee-days with 25+ check-ins'] ].map(([key,title,color,subtitle])=>({key,title:'Performance '+title,subtitle,valueLabel:title,color,data:buildPerformance(key)})),
 ])
 
 const regFilter=ref(''),dealerFilter=ref(''),saSearch=ref(''),summaryPage=ref(1)
@@ -191,10 +179,10 @@ async function turn(n){s.page=n;await refresh()}
       </div>
     </section>
 
-    <div class="analyst-top-grid">
+    <div class="analyst-top-grid" style="grid-template-columns:minmax(0,1fr)">
       <section class="panel trend">
         <div class="panel-head">
-          <div><h2>Activity Trend ({{periods.find(p=>p[0]===trendPeriod)?.[1]}})</h2><p>Check In, Miss Report &amp; AL line chart</p></div>
+          <div><h2>Activity Trend ({{periods.find(p=>p[0]===trendPeriod)?.[1]}})</h2><p>Check In, Miss Report, AL &amp; Wrong Plan · Visits count employee-days (1–24 / 25+)</p></div>
           <div class="period-tabs" role="group" aria-label="Line chart period">
             <button v-for="[k,label] in periods" :key="k" type="button" :class="{active:trendPeriod===k}" @click="trendPeriod=k">{{label}}</button>
           </div>
@@ -202,25 +190,10 @@ async function turn(n){s.page=n;await refresh()}
         <div class="chart-legend">
           <span v-for="l in trendLines" :key="l.key"><i :style="{borderTopColor:l.color,borderTopStyle:l.dashed?'dashed':'solid',borderTopWidth:'3px'}"></i>{{l.label}}</span>
         </div>
+        <p v-if="s.metrics?.wrong_plan_missing_months?.length || s.metrics?.wrong_plan_available===false" class="quiet" style="padding:0 24px">Wrong Plan excludes dates without a configured route plan<span v-if="s.metrics?.wrong_plan_missing_months?.length"> ({{s.metrics.wrong_plan_missing_months.join(', ')}})</span>.</p>
         <TrendChart :series="trendSeries" :lines="trendLines"/>
       </section>
 
-      <section class="panel coverage">
-        <div class="panel-head"><div><h2>Overall Mix · Pie Chart</h2><p>Share of Check In, Miss Report &amp; AL</p></div><PieChart :size="18" class="quiet"/></div>
-        <div class="pie-body">
-          <svg viewBox="0 0 180 180" class="pie-svg" role="img" aria-label="Activity share pie chart">
-            <circle cx="90" cy="90" r="80" fill="#eef3f1"/>
-            <circle v-for="sl in mixPie.slices" :key="sl.label" cx="90" cy="90" r="40" fill="none" :stroke="sl.color" stroke-width="80" pathLength="100"
-              :stroke-dasharray="Math.max(0.2,sl.pct)+' '+(100-Math.max(0.2,sl.pct))" :stroke-dashoffset="-sl.from" transform="rotate(-90 90 90)">
-              <title>{{sl.label}}: {{num(sl.value)}} ({{sl.pctLabel}}%)</title>
-            </circle>
-          </svg>
-          <div class="pie-legend">
-            <div v-for="sl in mixPie.slices" :key="sl.label" class="pie-legend-row"><i :style="{background:sl.color}"></i><span>{{sl.label}}</span><b>{{num(sl.value)}} ({{sl.pctLabel}}%)</b></div>
-            <p v-if="!mixPie.slices.length" class="quiet" style="font-size:12px">No records in selected dates</p>
-          </div>
-        </div>
-      </section>
     </div>
 
     <div class="perf-cards-grid">
@@ -248,23 +221,20 @@ async function turn(n){s.page=n;await refresh()}
           <svg viewBox="0 0 180 180" class="pie-svg small" role="img" :aria-label="sec.title+' pie chart'">
             <circle cx="90" cy="90" r="80" fill="#eef3f1"/>
             <circle v-for="sl in sec.data.slices" :key="sl.label" cx="90" cy="90" r="40" fill="none" :stroke="sl.color" stroke-width="80" pathLength="100"
-              :stroke-dasharray="Math.max(0.2,sl.pct)+' '+(100-Math.max(0.2,sl.pct))" :stroke-dashoffset="-sl.from" transform="rotate(-90 90 90)">
+              :stroke-dasharray="sl.pct+' '+(100-sl.pct)" :stroke-dashoffset="-sl.from" transform="rotate(-90 90 90)">
               <title>{{sl.label}}: {{num(sl.value)}} ({{sl.pctLabel}}%)</title>
             </circle>
+            <text v-for="sl in sec.data.slices.filter(sl=>sl.value>0)" :key="sl.label+'-value'"
+              :x="90+Math.cos((sl.from+sl.pct/2)*Math.PI/50-Math.PI/2)*60"
+              :y="94+Math.sin((sl.from+sl.pct/2)*Math.PI/50-Math.PI/2)*60"
+              text-anchor="middle" style="font-size:12px;font-weight:800;fill:#123e35;stroke:white;stroke-width:3px;paint-order:stroke">{{num(sl.value)}}</text>
           </svg>
           <div class="pie-legend">
             <div v-for="sl in sec.data.slices" :key="sl.label" class="pie-legend-row"><i :style="{background:sl.color}"></i><span>{{sl.label}}</span><b>{{num(sl.value)}} ({{sl.pctLabel}}%)</b></div>
             <p v-if="!sec.data.slices.length" class="quiet" style="font-size:12px">No {{sec.valueLabel.toLowerCase()}} data</p>
           </div>
         </div>
-        <div class="perf-table-scroll"><table><thead><tr><th>Period</th><th>{{panels[sec.key].groupBy==='dealer'?'Dealer':'Region'}}</th><th>{{sec.valueLabel}}</th><th>Share</th></tr></thead>
-          <tbody>
-            <tr v-for="(r,i) in sec.data.table.slice(0,25)" :key="r.bucket+'-'+r.scope+'-'+i">
-              <td>{{r.label}}</td><td><strong>{{r.scope}}</strong></td><td><b>{{num(r.value)}}</b></td><td>{{r.share}}%</td>
-            </tr>
-            <tr v-if="!sec.data.table.length"><td colspan="4" class="quiet" style="text-align:center;padding:18px">No matching records</td></tr>
-          </tbody>
-        </table></div>
+
       </section>
     </div>
 

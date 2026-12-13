@@ -23,11 +23,23 @@ export function createWorkspace() {
   async function request(path, method = 'GET', body, binary = false) {
     let res
     const file = body instanceof Blob
-    try {
-      res = await fetch('/api/' + path, { method, headers: { 'X-Fieldline-Request': '1',
-        ...(body === undefined || file ? {} : { 'Content-Type': 'application/json' }) },
-        body: file ? body : body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' })
-    } catch { throw new Error('The dashboard is unreachable. Check the connection and try again.') }
+    const attempts = method === 'GET' ? 3 : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 20000);
+      try {
+        res = await fetch('/api/' + path, { method, headers: { 'X-Fieldline-Request': '1',
+          ...(body === undefined || file ? {} : { 'Content-Type': 'application/json' }) },
+          body: file ? body : body === undefined ? undefined : JSON.stringify(body), cache: 'no-store', signal: controller.signal })
+        if (![429,500,502,503,504].includes(res.status) || attempt === attempts-1) break;
+        await res.body?.cancel();
+      } catch (error) {
+        if (attempt === attempts-1) throw new Error(error.name === 'AbortError'
+          ? 'The dashboard request timed out. Previous data is retained. Retry to refresh.'
+          : 'The dashboard connection was interrupted. Previous data is retained. Retry to refresh.')
+      } finally { clearTimeout(timer) }
+      await new Promise(resolve => setTimeout(resolve, 300 * 2 ** attempt));
+    }
     if (!res.ok) {
       if (res.status === 401 && path !== 'session') {
         s.signedIn = false; s.data = null; s.metrics = null; s.events = []; s.form = null
@@ -52,15 +64,20 @@ export function createWorkspace() {
       if (s.fromDate && s.toDate && s.fromDate > s.toDate) s.fromDate = s.toDate
       Object.assign(s, { data, signedIn: true, error: '' })
       const rangeParams = s.fromDate && s.toDate ? { from_date: s.fromDate, to_date: s.toDate } : { days: s.days }
-      const [metrics, events, missRes] = await Promise.all([
-        request('analytics?' + new URLSearchParams(rangeParams)),
+      const results = await Promise.allSettled([
+        request('analytics?' + new URLSearchParams({...rangeParams, schema:2})),
         request('activity?' + new URLSearchParams({ ...rangeParams, kind: s.kind, page: s.page, size: 10 })),
         s.fromDate && s.toDate
-          ? request('missing-report?' + new URLSearchParams({ from_date: s.fromDate, to_date: s.toDate })).catch(() => ({ rows: [] }))
+          ? request('missing-report?' + new URLSearchParams({ from_date: s.fromDate, to_date: s.toDate }))
           : Promise.resolve({ rows: [] }),
       ])
-      if (generation !== run) return
-      Object.assign(s, { metrics, events: events.rows, total: events.total, overviewRows: missRes.rows || [] })
+      if (generation !== run || !s.signedIn) return
+      if (results[0].status === 'fulfilled') s.metrics = results[0].value
+      if (results[1].status === 'fulfilled') Object.assign(s, {events:results[1].value.rows, total:results[1].value.total})
+      if (results[2].status === 'fulfilled') s.overviewRows = results[2].value.rows || []
+      const labels = ['Analytics', 'Activity feed', 'SA summary']
+      s.error = results.map((r,i) => r.status==='rejected' ? labels[i]+' · '+r.reason.message : '').filter(Boolean).join(' · ')
+
     } catch (e) { if (generation === run) s.error = e.message }
     finally { if (generation === run) s.loading = false }
   }
