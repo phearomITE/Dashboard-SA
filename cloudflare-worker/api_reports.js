@@ -16,7 +16,9 @@ import {
   formatLocalISO,
   groupCodeFromName,
   haversineKm,
+  loadPriority516,
   loadVillageGrid,
+  matchCommune516,
   localNowDate,
   localTodayStr,
   normalizeDealerCode,
@@ -671,9 +673,10 @@ export function isWrongRoutePlan(routePlan, villageGrid, {employeeId, fallbackEm
 export async function handleLiveMap(db, day, fromDate, toDate, env = null) {
   const { now, startDay, endDay, startIso, endIso } = clampDateRange(fromDate || day, toDate || day);
   const planYm = String(endDay || startDay || "").slice(0, 7);
-  const [routePlan, villageGrid, batchRes] = await Promise.all([
+  const [routePlan, villageGrid, p516, batchRes] = await Promise.all([
     loadRoutePlan(env, planYm),
     loadVillageGrid(env),
+    loadPriority516(env),
     db.batch([
       db.prepare(
         `SELECT id, telegram_user_id, group_id, group_name, name, username, lat, lon, map_link,
@@ -784,6 +787,11 @@ export async function handleLiveMap(db, day, fromDate, toDate, env = null) {
         })
     );
 
+    const saRoleObj = p516?.sa_roles?.[staffEmployeeId] || p516?.sa_roles?.[String(ri?.employee_id || "").trim()] || null;
+    const isCriticalSa = Boolean(saRoleObj?.crit);
+    const hit516 = matchCommune516(p516, p.commune || vInfo?.commune_en, p.district);
+    const wrongPlan516 = Boolean(isCriticalSa && (p.commune || vInfo?.commune_en) && !hit516);
+
     return {
       id: p.id,
       employee_id: uid,
@@ -801,6 +809,11 @@ export async function handleLiveMap(db, day, fromDate, toDate, env = null) {
       commune: p.commune || vInfo?.commune_en || null,
       village: vInfo?.village || null,
       village_km: vInfo?.village_km || null,
+      sa_role: saRoleObj?.role || ri?.position || "SA",
+      is_critical_sa: isCriticalSa,
+      in_516: Boolean(hit516),
+      commune_grade: hit516?.grade || null,
+      wrong_plan_516: wrongPlan516,
       lat,
       lon,
       at: p.at,

@@ -10,7 +10,7 @@ import {matchesAreaScope} from './map-area-scope'
 const props=defineProps({events:{type:Array,required:true},origins:{type:Array,required:true},roadRoutes:{type:Object,default:()=>({})},areaFilters:{type:Object,default:()=>({})},selected:String,fitKey:String,focused:Number})
 const emit=defineEmits(['select','focus'])
 const {request}=useWorkspace()
-const element=ref(null),mapType=ref('satellite'),areaError=ref(false),tileError=ref(false),showDealers=ref(true),showBoundary=ref(true)
+const element=ref(null),mapType=ref('satellite'),areaError=ref(false),tileError=ref(false),showDealers=ref(true),showBoundary=ref(false),showBoundary516=ref(true)
 let map,geometry,labels,points,dealersLayer,road,satellite,observer,revision=0,viewportKey='',countryAreas
 let calculatedRoads=true
 let areasPromise,viewportRevision=0
@@ -25,6 +25,7 @@ async function loadAreas(){
 const cambodia=[[10.35,102.32],[14.69,107.64]]
 const inCambodia=p=>Number.isFinite(Number(p.lat))&&Number.isFinite(Number(p.lon))&&p.lat>=10.2&&p.lat<=14.8&&p.lon>=102.2&&p.lon<=107.8
 const fills=['#b8860b','#c87d1a','#a64b2a','#9c6f18','#c05828','#8f7a1e','#b5432a','#d19a24']
+const gradeFills={'A+':'#15803d',A:'#16a34a',B:'#65a30d',C:'#ca8a04',D:'#d97706',E:'#dc2626',F:'#991b1b'}
 function pinIcon(value,origin=false,active=false,wrongPlan=false){
   const badge=document.createElement('span')
   badge.className='map-stop'+(origin?' depot':'')+(active?' focused':'')
@@ -133,27 +134,32 @@ async function fit(){
   map.fitBounds(L.latLngBounds(coords),{padding:[42,42],maxZoom:15,animate:false})
 }
 async function areas(){
-  if(!map||(!showBoundary.value&&mapType.value!=='area'))return
+  if(!map||(!showBoundary.value&&!showBoundary516.value&&mapType.value!=='area'))return
   const run=++revision
   try{
     const allAreas=await loadAreas()
-    const data={type:'FeatureCollection',features:allAreas.features.filter(feature=>matchesAreaScope(feature.properties,props.areaFilters))}
+    const isAreaMode=mapType.value==='area'
+    const only516=!showBoundary.value&&showBoundary516.value&&!isAreaMode
+    const data={type:'FeatureCollection',features:allAreas.features.filter(feature=>(!only516||feature.properties?.p516===1)&&matchesAreaScope(feature.properties,props.areaFilters))}
     if(run!==revision || !map)return
     geometry.clearLayers();labels.clearLayers();areaError.value=false
-    const isAreaMode=mapType.value==='area'
     L.geoJSON(data,{
       pane:'boundaries',
-      style:f=>({
-        color:isAreaMode?'#fff':'#1f2937',
-        weight:isAreaMode?1.2:0.7,
-        opacity:isAreaMode?.92:.7,
-        fillOpacity:isAreaMode?.85:.42,
-        fillColor:fills[Number(String(f.properties.code||'0').slice(-2))%fills.length],
-      }),
+      style:f=>{
+        const pr=f.properties||{}
+        const fill=pr.p516&&pr.grade&&gradeFills[pr.grade]?gradeFills[pr.grade]:fills[Number(String(pr.code||'0').slice(-2))%fills.length]
+        return {
+          color:isAreaMode?'#fff':'#1f2937',
+          weight:isAreaMode?1.2:0.7,
+          opacity:isAreaMode?.92:.7,
+          fillOpacity:isAreaMode?.85:.42,
+          fillColor:fill,
+        }
+      },
       onEachFeature:(feat,lyr)=>{
         const pr=feat.properties||{}
         const title=document.createElement('div')
-        const name=document.createElement('strong');name.textContent=pr.name||pr.commune||''
+        const name=document.createElement('strong');name.textContent=(pr.name||pr.commune||'')+(pr.grade?' (Grade '+pr.grade+')':'')
         title.append(name)
         const details=document.createElement('div');details.textContent=[pr.district,pr.province,pr.dealer?'Dealer: '+pr.dealer:''].filter(Boolean).join(' · ')
         title.append(details)
@@ -180,7 +186,7 @@ async function areas(){
 }
 function syncBoundaryLayer(){
   if(!map)return
-  if(showBoundary.value||mapType.value==='area'){
+  if(showBoundary.value||showBoundary516.value||mapType.value==='area'){
     if(!map.hasLayer(geometry))geometry.addTo(map)
     if(!map.hasLayer(labels))labels.addTo(map)
     areas()
@@ -224,6 +230,7 @@ onMounted(()=>{
 watch(()=>[props.events,props.origins,props.roadRoutes,props.selected,props.focused],repaint)
 watch(showDealers,repaint)
 watch(showBoundary,syncBoundaryLayer)
+watch(showBoundary516,syncBoundaryLayer)
 watch(()=>props.fitKey,fit,{flush:'post'})
 watch(()=>[props.areaFilters.region,props.areaFilters.dealer],()=>{fit();syncBoundaryLayer()},{flush:'post'})
 watch(()=>props.focused,id=>{const p=props.events.find(r=>r.id===id);if(p && map)map.setView([p.lat,p.lon],Math.max(map.getZoom(),14),{animate:false})})
@@ -231,7 +238,7 @@ onUnmounted(()=>{revision++;viewportRevision++;observer?.disconnect();map?.remov
 </script>
 <template><div class="field-map">
   <div ref="element" class="map-canvas" role="region" aria-label="Interactive employee check-in map"></div>
-  <div class="map-style-control" role="group" aria-label="Map type"><Layers3 :size="15"/><button v-for="type in ['street','satellite','area']" :key="type" :aria-pressed="mapType===type" :class="{active:mapType===type}" @click="basemap(type)">{{type==='area'?'Areas':type[0].toUpperCase()+type.slice(1)}}</button><label><input type="checkbox" v-model="showDealers">Dealers</label><label><input type="checkbox" v-model="showBoundary">Boundary</label></div>
+  <div class="map-style-control" role="group" aria-label="Map type"><Layers3 :size="15"/><button v-for="type in ['street','satellite','area']" :key="type" :aria-pressed="mapType===type" :class="{active:mapType===type}" @click="basemap(type)">{{type==='area'?'Areas':type[0].toUpperCase()+type.slice(1)}}</button><label><input type="checkbox" v-model="showDealers">Dealers</label><label><input type="checkbox" v-model="showBoundary">Boundary</label><label><input type="checkbox" v-model="showBoundary516">Boundary 516</label></div>
   <div class="map-controls"><button aria-label="Zoom in" @click="map.zoomIn()"><Plus/></button><button aria-label="Zoom out" @click="map.zoomOut()"><Minus/></button><button aria-label="Fit visible locations" @click="fit"><Crosshair/></button></div>
   <div v-if="areaError&&mapType==='area'" class="map-error"><button @click="areas">Reload area boundaries</button></div>
   <div v-if="mapType!=='area'&&tileError" class="map-error"><button @click="basemap('area')">Map tiles unavailable · Show areas</button></div>

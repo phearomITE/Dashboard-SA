@@ -11,7 +11,9 @@ import {
   groupCodeFromName,
   haversineKm,
   isControlGroup,
+  loadPriority516,
   loadVillageGrid,
+  matchCommune516,
   localNowDate,
   localTodayStr,
   looksLikeSaleForm,
@@ -1097,8 +1099,12 @@ async function ingestTelegramWebhook(request, db, env) {
               .toLowerCase()
               .replace(/\b(ti\s*(muoy|pir|bei|buon|pram|prammuoy)|[1-9])\b/g, "")
               .replace(/[^a-z0-9]+/g, "");
-          const vGrid = await loadVillageGrid(env);
+          const [vGrid, p516] = await Promise.all([loadVillageGrid(env), loadPriority516(env)]);
           const vInfo = findNearestVillage(vGrid, lat, lon);
+          const saRoleObj = empId ? p516?.sa_roles?.[empId] : null;
+          const isCritSa = Boolean(saRoleObj?.crit);
+          const hit516 = isCritSa ? matchCommune516(p516, comm || vInfo?.commune_en, dist) : null;
+          const wrong516 = Boolean(isCritSa && (comm || vInfo?.commune_en) && !hit516);
           const rawPlanNorm = String(dayPlan?.raw || "").replace(/[\s\u200b]+/g, "");
           const vilKmNorm = String(vInfo?.village_km || "").replace(/[\s\u200b]+/g, "");
           const matchedByVil = Boolean(vilKmNorm && vilKmNorm.length >= 2 && rawPlanNorm.includes(vilKmNorm));
@@ -1107,8 +1113,8 @@ async function ingestTelegramWebhook(request, db, env) {
             const pc = normComBase(c);
             return pc === actBase || (pc.length >= 4 && actBase.length >= 4 && (pc.includes(actBase) || actBase.includes(pc)));
           });
-          if (dayPlan && !dayPlan.off && !matchedByVil && plannedComs.length > 0 && actBase && !isMatchedCom) {
-            const wpKey = `${todayKey}:${tid}:${comm.toLowerCase()}`;
+          if (wrong516 || (dayPlan && !dayPlan.off && !matchedByVil && plannedComs.length > 0 && actBase && !isMatchedCom)) {
+            const wpKey = `${todayKey}:${tid}:${(comm || "").toLowerCase()}:${wrong516 ? "516" : "plan"}`;
             if (!MEM_WRONG_PLAN_SENT.has(wpKey)) {
               if (MEM_WRONG_PLAN_SENT.size > 3000) MEM_WRONG_PLAN_SENT.clear();
               MEM_WRONG_PLAN_SENT.add(wpKey);
@@ -1118,11 +1124,11 @@ async function ingestTelegramWebhook(request, db, env) {
                 parse_mode: "HTML",
                 disable_web_page_preview: true,
                 text:
-                  `🚨 <b>Wrong Plan Check In</b>\n` +
-                  `• SA: <b>${fullName.replace(/[<>&]/g, " ")}</b> (<code>${empId}</code>)\n` +
+                  `🚨 <b>${wrong516 ? "Outside 516 Priority Communes (SA Critical Location)" : "Wrong Plan Check In"}</b>\n` +
+                  `• SA: <b>${fullName.replace(/[<>&]/g, " ")}</b> (<code>${empId}</code> · ${saRoleObj?.role || "SA"})\n` +
                   `• Group: <code>${gname.replace(/[<>&]/g, " ")}</code>\n` +
                   `• Time: <code>${nowIso.replace("T", " ")}</code>\n` +
-                  `• Planned: ${String(dayPlan.raw || "").slice(0, 120).replace(/[<>&]/g, " ")}\n` +
+                  (dayPlan?.raw ? `• Planned: ${String(dayPlan.raw).slice(0, 120).replace(/[<>&]/g, " ")}\n` : "") +
                   (vInfo?.village ? `• Actual Village: <b>${vInfo.village.replace(/[<>&]/g, " ")}</b>\n` : "") +
                   `• Actual GPS: <b>${[prov, dist, comm].filter(Boolean).join(" / ")}</b>\n` +
                   `• Map: https://maps.google.com/?q=${lat},${lon}`,

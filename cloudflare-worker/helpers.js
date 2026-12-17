@@ -438,3 +438,53 @@ export function findNearestVillage(grid, lat, lon) {
     commune_en: best[4] || "",
   };
 }
+
+let MEM_P516 = null;
+
+export function normComKey(s) {
+  return String(s || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\b(ti\s*(muoy|pir|bei|buon|pram|prammuoy)|[1-9])\b/g, "")
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+export async function loadPriority516(env) {
+  if (MEM_P516) return MEM_P516;
+  if (!env?.ASSETS_KV) return null;
+  const raw = await env.ASSETS_KV.get("_kh_priority_516.json", "json").catch(() => null);
+  if (!raw || !Array.isArray(raw.communes)) return null;
+  const byExact = new Map();
+  const byBase = new Map();
+  for (const c of raw.communes) {
+    const ck = normComKey(c.commune);
+    const dk = normComKey(c.district);
+    const exact = String(c.commune || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
+    if (exact) {
+      if (!byExact.has(exact)) byExact.set(exact, c);
+      if (dk) byExact.set(`${exact}|${dk}`, c);
+    }
+    if (ck) {
+      if (!byBase.has(ck)) byBase.set(ck, c);
+      if (dk) byBase.set(`${ck}|${dk}`, c);
+    }
+  }
+  MEM_P516 = { ...raw, byExact, byBase };
+  return MEM_P516;
+}
+
+export function matchCommune516(p516, commune, district = "") {
+  if (!p516 || !commune) return null;
+  const exact = String(commune || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const dk = normComKey(district);
+  if (exact) {
+    if (dk && p516.byExact.has(`${exact}|${dk}`)) return p516.byExact.get(`${exact}|${dk}`);
+    if (p516.byExact.has(exact)) return p516.byExact.get(exact);
+  }
+  const ck = normComKey(commune);
+  if (ck) {
+    if (dk && p516.byBase.has(`${ck}|${dk}`)) return p516.byBase.get(`${ck}|${dk}`);
+    if (p516.byBase.has(ck)) return p516.byBase.get(ck);
+  }
+  return null;
+}

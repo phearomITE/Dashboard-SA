@@ -261,6 +261,16 @@
   }
 
   function renderSidebarItems() {
+    // 0. Add "Performance Commune" sub-link right under Overview link
+    const ovLink = document.querySelector('a[href="#overview"], a[href*="#overview"]');
+    if (ovLink && !document.getElementById("sa-ov-subnav")) {
+      const ovWrap = document.createElement("div");
+      ovWrap.id = "sa-ov-subnav";
+      ovWrap.style.cssText = "display:flex;flex-direction:column;gap:2px;margin:2px 0 6px 18px;padding-left:10px;border-left:2px solid #e2e8f0;";
+      ovWrap.innerHTML = `<a id="sa-nav-perf-commune" href="#performance-commune" style="display:flex;align-items:center;justify-content:space-between;padding:5px 8px;border-radius:7px;font-size:12px;text-decoration:none;color:#475569;font-weight:500"><span>Performance Commune</span><span style="font-size:10px;color:#047857;font-weight:700">516</span></a>`;
+      ovLink.parentNode.insertBefore(ovWrap, ovLink.nextSibling);
+    }
+
     // 1. Add "Plan SA" link right after Annual Leave link
     const alLink = document.querySelector('a[href="#annual-leave"], a[href*="#annual-leave"]');
     if (alLink && !document.getElementById("sa-nav-plan-sa")) {
@@ -295,12 +305,18 @@
         .join("");
     }
 
-    // Highlight Plan SA active state
+    // Highlight Plan SA & Performance Commune active state
     const planNav = document.getElementById("sa-nav-plan-sa");
     if (planNav) {
       planNav.style.background = location.hash === "#plan-sa" ? "#ecfdf5" : "";
       planNav.style.color = location.hash === "#plan-sa" ? "#065f46" : "";
       planNav.style.fontWeight = location.hash === "#plan-sa" ? "700" : "";
+    }
+    const pcNav = document.getElementById("sa-nav-perf-commune");
+    if (pcNav) {
+      pcNav.style.background = location.hash === "#performance-commune" ? "#ecfdf5" : "";
+      pcNav.style.color = location.hash === "#performance-commune" ? "#065f46" : "#475569";
+      pcNav.style.fontWeight = location.hash === "#performance-commune" ? "700" : "500";
     }
   }
 
@@ -662,11 +678,295 @@
     loadAndDraw();
   }
 
+  async function renderPerformanceCommunePage() {
+    const page = mountCustomPage();
+    if (!page) return;
+    const today = todayIct();
+    const shared = getSharedFilters();
+    const monthStart = `${today.slice(0, 8)}01`;
+    let fromDate = shared.fromDate || monthStart;
+    let toDate = shared.toDate || today;
+    if (fromDate > toDate) fromDate = toDate;
+    let regionFilter = shared.region || "";
+    let dealerFilter = shared.dealer || "";
+    let searchQ = "";
+    let activeTab = "matrix";
+
+    page.innerHTML = `<div style="padding:40px;text-align:center;color:#64748b">Loading Performance Commune (516 Priority Communes · SA Critical Location)…</div>`;
+
+    let p516 = { communes: [], sa_roles: {} };
+    try { p516 = await apiJson("/api/priority-516"); } catch {}
+
+    const criticalSAs = Object.entries(p516.sa_roles || {})
+      .filter(([, r]) => r && (r.crit || r.is_critical))
+      .map(([empId, r]) => ({
+        emp_id: String(empId),
+        name: r.name || empId,
+        region: r.region || "",
+        dealer: r.dealer || "",
+        position: r.role || "SA Critical Location",
+      }))
+      .sort((a, b) => a.region.localeCompare(b.region) || a.dealer.localeCompare(b.dealer) || a.name.localeCompare(b.name));
+
+    const dayCache = new Map();
+    function listDays(d1, d2) {
+      const out = [];
+      let cur = new Date(`${d1}T00:00:00Z`);
+      const end = new Date(`${d2}T00:00:00Z`);
+      let guard = 0;
+      while (cur <= end && guard < 31) {
+        out.push(cur.toISOString().slice(0, 10));
+        cur = new Date(cur.getTime() + 86400000);
+        guard++;
+      }
+      return out;
+    }
+
+    async function fetchRangeEvents() {
+      const days = listDays(fromDate, toDate);
+      const missing = days.filter((d) => !dayCache.has(d));
+      for (let i = 0; i < missing.length; i += 6) {
+        const batch = missing.slice(i, i + 6);
+        await Promise.all(
+          batch.map(async (d) => {
+            try {
+              const res = await apiJson(`/api/live-map?from_date=${encodeURIComponent(d)}&to_date=${encodeURIComponent(d)}`);
+              const evs = (res.events || []).filter((e) => e.is_critical_sa === true);
+              dayCache.set(d, evs);
+            } catch {
+              dayCache.set(d, []);
+            }
+          })
+        );
+      }
+      return { days, eventsByDay: Object.fromEntries(days.map((d) => [d, dayCache.get(d) || []])) };
+    }
+
+    async function loadAndDraw() {
+      const { days, eventsByDay } = await fetchRangeEvents();
+
+      function draw() {
+        const regions = [...new Set(criticalSAs.map((s) => s.region).filter(Boolean))].sort();
+        const dealers = [...new Set(criticalSAs.filter((s) => !regionFilter || s.region === regionFilter).map((s) => s.dealer).filter(Boolean))].sort();
+        const ql = searchQ.trim().toLowerCase();
+
+        const filteredSAs = criticalSAs.filter((s) => {
+          if (regionFilter && s.region !== regionFilter) return false;
+          if (dealerFilter && s.dealer !== dealerFilter) return false;
+          if (ql && !`${s.emp_id} ${s.name} ${s.dealer} ${s.region}`.toLowerCase().includes(ql)) return false;
+          return true;
+        });
+
+        const allowedIds = new Set(filteredSAs.map((s) => s.emp_id));
+        const saMatrix = new Map();
+        for (const s of filteredSAs) {
+          saMatrix.set(s.emp_id, { ...s, total: 0, onPlan: 0, wrong: 0, byDay: {} });
+        }
+
+        const normC = (v) => String(v || "").toLowerCase().replace(/\s+/g, " ").trim();
+        const comStats = new Map();
+        for (const c of p516.communes || []) {
+          const key = `${normC(c.province)}|${normC(c.district)}|${normC(c.commune)}`;
+          comStats.set(key, { ...c, total: 0, sas: new Set() });
+        }
+
+        let grandTotal = 0, grandOn = 0, grandWrong = 0;
+        const dayTotals = {};
+        for (const d of days) {
+          dayTotals[d] = { total: 0, on: 0, wrong: 0 };
+          for (const e of eventsByDay[d] || []) {
+            const eid = String(e.employee_id || e.emp_id || "");
+            if (!allowedIds.has(eid)) continue;
+            const row = saMatrix.get(eid);
+            if (!row) continue;
+            if (!row.byDay[d]) row.byDay[d] = { total: 0, on: 0, wrong: 0 };
+            const isOn = e.in_516 === true;
+            row.total++; row.byDay[d].total++;
+            dayTotals[d].total++; grandTotal++;
+            if (isOn) { row.onPlan++; row.byDay[d].on++; dayTotals[d].on++; grandOn++; }
+            else { row.wrong++; row.byDay[d].wrong++; dayTotals[d].wrong++; grandWrong++; }
+
+            const ck = `${normC(e.province)}|${normC(e.district)}|${normC(e.commune)}`;
+            if (comStats.has(ck)) {
+              const cs = comStats.get(ck);
+              cs.total++;
+              cs.sas.add(eid);
+            } else {
+              for (const [, cs] of comStats) {
+                if (normC(cs.commune) === normC(e.commune) && (!e.district || normC(cs.district) === normC(e.district))) {
+                  cs.total++; cs.sas.add(eid); break;
+                }
+              }
+            }
+          }
+        }
+
+        const pctOn = grandTotal ? ((grandOn / grandTotal) * 100).toFixed(1) : "0.0";
+        const dayShort = (d) => {
+          const dt = new Date(`${d}T00:00:00Z`);
+          return { wd: ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][dt.getUTCDay()], day: dt.getUTCDate() };
+        };
+
+        const comRows = [...comStats.values()].filter((c) => {
+          if (!ql) return true;
+          return `${c.province} ${c.district} ${c.commune} ${c.grade}`.toLowerCase().includes(ql);
+        });
+
+        let bodyHtml = "";
+        if (activeTab === "matrix") {
+          const dayHeadersTop = days.map((d) => {
+            const { wd, day } = dayShort(d);
+            const wk = wd === "Sat" || wd === "Sun";
+            return `<th colspan="3" style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;background:${wk ? "#ffedd5" : "#f8fafc"};color:#0f172a;font-size:11px"><div>${wd}</div><div style="font-size:12px;font-weight:700">${day}</div></th>`;
+          }).join("");
+          const dayHeadersSub = days.map(() =>
+            `<th style="padding:5px 6px;border:1px solid #cbd5e1;background:#fff7ed;color:#c2410c;font-size:10px;white-space:nowrap">Total</th>` +
+            `<th style="padding:5px 6px;border:1px solid #cbd5e1;background:#ecfdf5;color:#047857;font-size:10px;white-space:nowrap">On Plan</th>` +
+            `<th style="padding:5px 6px;border:1px solid #cbd5e1;background:#eff6ff;color:#1d4ed8;font-size:10px;white-space:nowrap">Wrong</th>`
+          ).join("");
+          const grandCells = days.map((d) => {
+            const t = dayTotals[d];
+            return `<td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;background:#fff7ed;color:#c2410c">${t.total}</td>` +
+              `<td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;background:#ecfdf5;color:#047857">${t.on}</td>` +
+              `<td style="padding:6px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;background:#eff6ff;color:#1d4ed8">${t.wrong}</td>`;
+          }).join("");
+
+          const rowsHtml = filteredSAs.map((s) => {
+            const row = saMatrix.get(s.emp_id);
+            const cells = days.map((d) => {
+              const v = row.byDay[d] || { total: 0, on: 0, wrong: 0 };
+              return `<td style="padding:6px 8px;border:1px solid #e2e8f0;text-align:center;color:#334155">${v.total || 0}</td>` +
+                `<td style="padding:6px 8px;border:1px solid #e2e8f0;text-align:center;color:${v.on ? "#047857" : "#94a3b8"};font-weight:${v.on ? "700" : "400"}">${v.on || 0}</td>` +
+                `<td style="padding:6px 8px;border:1px solid #e2e8f0;text-align:center;color:${v.wrong ? "#dc2626" : "#94a3b8"};font-weight:${v.wrong ? "700" : "400"}">${v.wrong || 0}</td>`;
+            }).join("");
+            return `<tr>
+              <td style="padding:6px 8px;border:1px solid #e2e8f0;white-space:nowrap">${esc(s.region)}</td>
+              <td style="padding:6px 8px;border:1px solid #e2e8f0;white-space:nowrap">${esc(s.dealer)}</td>
+              <td style="padding:6px 8px;border:1px solid #e2e8f0;white-space:nowrap;font-family:monospace">${esc(s.emp_id)}</td>
+              <td style="padding:6px 8px;border:1px solid #e2e8f0;white-space:nowrap;font-weight:600">${esc(s.name)}</td>
+              <td style="padding:6px 8px;border:1px solid #e2e8f0;white-space:nowrap;font-size:11px;color:#0f766e">${esc(s.position)}</td>
+              <td style="padding:6px 8px;border:1px solid #e2e8f0;text-align:center;font-weight:700;background:#f8fafc">${row.total}</td>
+              ${cells}
+            </tr>`;
+          }).join("");
+
+          bodyHtml = `<table style="width:max-content;min-width:100%;border-collapse:collapse;font-size:12px">
+            <thead>
+              <tr>
+                <th colspan="5" style="padding:8px;border:1px solid #cbd5e1;background:#ea580c;color:#fff;font-size:13px">${esc(fromDate.slice(0,7))} · SA Critical Location (${filteredSAs.length} SA)</th>
+                <th style="padding:8px;border:1px solid #cbd5e1;background:#94a3b8;color:#fff">Total</th>
+                ${dayHeadersTop}
+              </tr>
+              <tr>
+                <th style="padding:6px 8px;border:1px solid #cbd5e1;background:#dcfce7">Region</th>
+                <th style="padding:6px 8px;border:1px solid #cbd5e1;background:#dcfce7">Dealer</th>
+                <th style="padding:6px 8px;border:1px solid #cbd5e1;background:#dcfce7">ID</th>
+                <th style="padding:6px 8px;border:1px solid #cbd5e1;background:#dcfce7">Name</th>
+                <th style="padding:6px 8px;border:1px solid #cbd5e1;background:#dcfce7">Position</th>
+                <th style="padding:6px 8px;border:1px solid #cbd5e1;background:#e2e8f0">Total Visit</th>
+                ${dayHeadersSub}
+              </tr>
+              <tr>
+                <th colspan="5" style="padding:6px 8px;border:1px solid #cbd5e1;background:#dcfce7;text-align:right">Grand Total (${filteredSAs.length} SA)</th>
+                <th style="padding:6px 8px;border:1px solid #cbd5e1;background:#dcfce7;text-align:center">${grandTotal}</th>
+                ${grandCells}
+              </tr>
+            </thead>
+            <tbody>${rowsHtml || `<tr><td colspan="${6 + days.length * 3}" style="padding:24px;text-align:center;color:#64748b">No SA Critical Location records match filters.</td></tr>`}</tbody>
+          </table>`;
+        } else {
+          const rowsHtml = comRows.map((c, idx) => {
+            const visited = c.total > 0;
+            return `<tr>
+              <td style="padding:7px 10px;border-bottom:1px solid #e2e8f0">${idx + 1}</td>
+              <td style="padding:7px 10px;border-bottom:1px solid #e2e8f0;font-weight:700;color:#0f766e">${esc(c.grade)}</td>
+              <td style="padding:7px 10px;border-bottom:1px solid #e2e8f0">${esc(c.province)}</td>
+              <td style="padding:7px 10px;border-bottom:1px solid #e2e8f0">${esc(c.district)}</td>
+              <td style="padding:7px 10px;border-bottom:1px solid #e2e8f0;font-weight:600">${esc(c.commune)}</td>
+              <td style="padding:7px 10px;border-bottom:1px solid #e2e8f0;text-align:center;font-weight:700">${c.total}</td>
+              <td style="padding:7px 10px;border-bottom:1px solid #e2e8f0;text-align:center">${c.sas.size}</td>
+              <td style="padding:7px 10px;border-bottom:1px solid #e2e8f0">${visited ? `<span style="background:#dcfce7;color:#166534;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600">Visited</span>` : `<span style="background:#f1f5f9;color:#64748b;padding:2px 8px;border-radius:999px;font-size:11px">Not Visited</span>`}</td>
+            </tr>`;
+          }).join("");
+          bodyHtml = `<table style="width:100%;border-collapse:collapse;font-size:13px">
+            <thead><tr style="background:#f8fafc;color:#475569;text-align:left">
+              <th style="padding:9px 10px">#</th><th style="padding:9px 10px">Grade</th><th style="padding:9px 10px">Province</th><th style="padding:9px 10px">District</th><th style="padding:9px 10px">Commune (516)</th><th style="padding:9px 10px;text-align:center">Total Visit</th><th style="padding:9px 10px;text-align:center">SA Visited</th><th style="padding:9px 10px">Status</th>
+            </tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>`;
+        }
+
+        page.innerHTML = `
+          <div style="margin-bottom:12px">
+            <h1 style="margin:0;font-size:20px;color:#0f172a">Count Visit by Commune · Daily On Plan / Wrong Plan Matrix</h1>
+            <div style="font-size:12px;color:#64748b">Tracking <b>SA Critical Location</b> (${criticalSAs.length} SA) across <b>${(p516.communes || []).length} Priority Communes</b> — split into Total Visit, On Plan (516 Communes) and Wrong Plan per day.</div>
+          </div>
+
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px">
+            <button id="sa-pc-tab-m" type="button" style="padding:7px 14px;border-radius:8px;border:1px solid #cbd5e1;background:${activeTab === "matrix" ? "#065f46" : "#fff"};color:${activeTab === "matrix" ? "#fff" : "#334155"};font-weight:700;cursor:pointer;font-size:12px">Daily Matrix (${filteredSAs.length})</button>
+            <button id="sa-pc-tab-c" type="button" style="padding:7px 14px;border-radius:8px;border:1px solid #cbd5e1;background:${activeTab === "commune" ? "#065f46" : "#fff"};color:${activeTab === "commune" ? "#fff" : "#334155"};font-weight:700;cursor:pointer;font-size:12px">Commune Detail (${comRows.length})</button>
+            <label style="font-size:12px;color:#475569">From <input id="sa-pc-from" type="date" value="${esc(fromDate)}" style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font-size:12px" /></label>
+            <label style="font-size:12px;color:#475569">To <input id="sa-pc-to" type="date" value="${esc(toDate)}" style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font-size:12px" /></label>
+            <button id="sa-pc-csv" type="button" style="padding:7px 14px;border-radius:8px;border:none;background:#6b8e7e;color:#fff;font-weight:700;cursor:pointer;font-size:12px">Export CSV</button>
+          </div>
+
+          <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:12px">
+            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px"><div style="font-size:11px;color:#64748b">Total Visit</div><div style="font-size:18px;font-weight:800;color:#0f172a">${grandTotal}</div></div>
+            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px"><div style="font-size:11px;color:#64748b">On Plan (516 Communes)</div><div style="font-size:18px;font-weight:800;color:#047857">${grandOn} <span style="font-size:13px">(${pctOn}%)</span></div></div>
+            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px"><div style="font-size:11px;color:#64748b">Wrong Plan (Outside 516)</div><div style="font-size:18px;font-weight:800;color:#dc2626">${grandWrong}</div></div>
+            <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px"><div style="font-size:11px;color:#64748b">SA Critical Location · Days</div><div style="font-size:18px;font-weight:800;color:#0f172a">${filteredSAs.length} SA · ${days.length}d</div></div>
+          </div>
+
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px;margin-bottom:12px">
+            <select id="sa-pc-reg" style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font-size:12px"><option value="">All Regions</option>${regions.map((r) => `<option value="${esc(r)}"${r === regionFilter ? " selected" : ""}>${esc(r)}</option>`).join("")}</select>
+            <select id="sa-pc-dlr" style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font-size:12px"><option value="">All Dealers</option>${dealers.map((d) => `<option value="${esc(d)}"${d === dealerFilter ? " selected" : ""}>${esc(d)}</option>`).join("")}</select>
+            <input id="sa-pc-q" type="search" value="${esc(searchQ)}" placeholder="Employee ID, Name, Dealer, Commune…" style="flex:1;min-width:220px;padding:6px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12px" />
+            <button id="sa-pc-clear" type="button" style="padding:6px 12px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;cursor:pointer;font-size:12px">Clear</button>
+          </div>
+
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:auto">${bodyHtml}</div>`;
+
+        page.querySelector("#sa-pc-tab-m").onclick = () => { activeTab = "matrix"; draw(); };
+        page.querySelector("#sa-pc-tab-c").onclick = () => { activeTab = "commune"; draw(); };
+        page.querySelector("#sa-pc-from").onchange = (ev) => { fromDate = ev.target.value || today; if (fromDate > toDate) toDate = fromDate; setSharedFilters({ fromDate, toDate }); loadAndDraw(); };
+        page.querySelector("#sa-pc-to").onchange = (ev) => { toDate = ev.target.value || today; if (toDate < fromDate) fromDate = toDate; setSharedFilters({ fromDate, toDate }); loadAndDraw(); };
+        page.querySelector("#sa-pc-reg").onchange = (ev) => { regionFilter = ev.target.value; dealerFilter = ""; setSharedFilters({ region: regionFilter, dealer: "" }); draw(); };
+        page.querySelector("#sa-pc-dlr").onchange = (ev) => { dealerFilter = ev.target.value; setSharedFilters({ dealer: dealerFilter }); draw(); };
+        page.querySelector("#sa-pc-q").oninput = (ev) => { searchQ = ev.target.value; draw(); };
+        page.querySelector("#sa-pc-clear").onclick = () => { regionFilter = ""; dealerFilter = ""; searchQ = ""; setSharedFilters({ region: "", dealer: "" }); draw(); };
+        page.querySelector("#sa-pc-csv").onclick = () => {
+          const lines = [];
+          if (activeTab === "matrix") {
+            const hdr = ["Region", "Dealer", "ID", "Name", "Position", "Total Visit", ...days.flatMap((d) => [`${d} Total`, `${d} On Plan`, `${d} Wrong`])];
+            lines.push(hdr.join(","));
+            for (const s of filteredSAs) {
+              const row = saMatrix.get(s.emp_id);
+              const vals = [s.region, s.dealer, s.emp_id, `"${s.name.replace(/"/g, '""')}"`, `"${s.position}"`, row.total, ...days.flatMap((d) => { const v = row.byDay[d] || { total: 0, on: 0, wrong: 0 }; return [v.total, v.on, v.wrong]; })];
+              lines.push(vals.join(","));
+            }
+          } else {
+            lines.push(["No", "Grade", "Province", "District", "Commune", "Total Visit", "SA Visited", "Status"].join(","));
+            comRows.forEach((c, i) => lines.push([i + 1, c.grade, `"${c.province}"`, `"${c.district}"`, `"${c.commune}"`, c.total, c.sas.size, c.total > 0 ? "Visited" : "Not Visited"].join(",")));
+          }
+          const blob = new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = `performance-commune-516-${fromDate}_to_${toDate}.csv`;
+          a.click();
+        };
+      }
+      draw();
+    }
+    loadAndDraw();
+  }
+
   function renderCustomPage() {
     renderSidebarItems();
     const h = location.hash || "";
     if (h === "#plan-sa") {
       renderPlanSaPage();
+    } else if (h === "#performance-commune") {
+      renderPerformanceCommunePage();
     } else if (h.startsWith("#controller/")) {
       const name = decodeURIComponent(h.slice("#controller/".length));
       renderControllerSubPage(name);

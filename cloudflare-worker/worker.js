@@ -385,6 +385,16 @@ export default {
         const authResp = await handleAuthRoutes(request, url, db, env);
         if (authResp) return authResp;
       }
+      if (path === "/api/priority-516" && method === "GET") {
+        const txt = env.ASSETS_KV ? await env.ASSETS_KV.get("_kh_priority_516.json", "text").catch(() => null) : null;
+        if (txt) {
+          return new Response(txt, {
+            status: 200,
+            headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=3600" },
+          });
+        }
+        return jsonResponse({ communes: [], sa_roles: {} });
+      }
       if (path === "/api/route-plan" && method === "GET") {
         const todayYm = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 7);
         const ym = url.searchParams.get("month") || todayYm;
