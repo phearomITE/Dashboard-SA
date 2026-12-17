@@ -731,8 +731,7 @@
           batch.map(async (d) => {
             try {
               const res = await apiJson(`/api/live-map?from_date=${encodeURIComponent(d)}&to_date=${encodeURIComponent(d)}`);
-              const evs = (res.events || []).filter((e) => e.is_critical_sa === true);
-              dayCache.set(d, evs);
+              dayCache.set(d, res.events || []);
             } catch {
               dayCache.set(d, []);
             }
@@ -775,28 +774,30 @@
         for (const d of days) {
           dayTotals[d] = { total: 0, on: 0, wrong: 0 };
           for (const e of eventsByDay[d] || []) {
-            const eid = String(e.employee_id || e.emp_id || "");
+            const eid = String(e.staff_employee_id || e.reported_employee_id || e.employee_id || e.emp_id || "").trim();
             if (!allowedIds.has(eid)) continue;
             const row = saMatrix.get(eid);
             if (!row) continue;
             if (!row.byDay[d]) row.byDay[d] = { total: 0, on: 0, wrong: 0 };
-            const isOn = e.in_516 === true;
+            const ck = `${normC(e.province)}|${normC(e.district)}|${normC(e.commune)}`;
+            let matchedCom = comStats.get(ck) || null;
+            if (!matchedCom && e.commune) {
+              for (const [, cs] of comStats) {
+                if (normC(cs.commune) === normC(e.commune) && (!e.district || normC(cs.district) === normC(e.district))) {
+                  matchedCom = cs;
+                  break;
+                }
+              }
+            }
+            const isOn = e.in_516 === true || Boolean(matchedCom);
             row.total++; row.byDay[d].total++;
             dayTotals[d].total++; grandTotal++;
             if (isOn) { row.onPlan++; row.byDay[d].on++; dayTotals[d].on++; grandOn++; }
             else { row.wrong++; row.byDay[d].wrong++; dayTotals[d].wrong++; grandWrong++; }
 
-            const ck = `${normC(e.province)}|${normC(e.district)}|${normC(e.commune)}`;
-            if (comStats.has(ck)) {
-              const cs = comStats.get(ck);
-              cs.total++;
-              cs.sas.add(eid);
-            } else {
-              for (const [, cs] of comStats) {
-                if (normC(cs.commune) === normC(e.commune) && (!e.district || normC(cs.district) === normC(e.district))) {
-                  cs.total++; cs.sas.add(eid); break;
-                }
-              }
+            if (matchedCom) {
+              matchedCom.total++;
+              matchedCom.sas.add(eid);
             }
           }
         }
