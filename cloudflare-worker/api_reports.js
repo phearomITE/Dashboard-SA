@@ -819,9 +819,13 @@ export async function handleLiveMap(db, day, fromDate, toDate, env = null) {
       at: p.at,
       outlet: sequence,
       leg_km: legKm,
-      wrong_plan: wrongPlan,
-      planned_route: dayPlan?.raw || null,
-      planned_communes: plannedCommunes,
+      wrong_plan: isCriticalSa ? wrongPlan516 : false,
+      planned_route: isCriticalSa ? "516 Priority Communes (SA Critical Location)" : null,
+      planned_communes: isCriticalSa
+        ? hit516
+          ? [`${hit516.commune} (Grade ${hit516.grade})`]
+          : ["Outside 516 Communes"]
+        : [],
     };
   });
 
