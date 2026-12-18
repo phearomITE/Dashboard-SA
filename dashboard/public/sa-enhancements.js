@@ -681,7 +681,7 @@
   async function renderPerformanceCommunePage() {
     const page = mountCustomPage();
     if (!page) return;
-    const today = todayIct();
+    const today = todayICT();
     const shared = getSharedFilters();
     const monthStart = `${today.slice(0, 8)}01`;
     let fromDate = shared.fromDate || monthStart;
