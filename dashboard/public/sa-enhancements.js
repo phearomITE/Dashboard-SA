@@ -3,12 +3,10 @@
 //  1. Email + 6-digit Verify Code Sign-In with Telegram Approve_View_Page approval & per-Controller access control
 //  2. New "Plan SA" page (#plan-sa) showing monthly SA Route Plans (Villages + Converted Communes + CSV Export)
 //  3. Controller Sub-Pages (#controller/<name>) showing Wrong Plan Alerts per Controller
-//  4. Global Linked Filters (Region, Dealer, From Date, To Date) synced across ALL Dashboard pages
 
 (function () {
   const AUTH_TOKEN_KEY = "sa_auth_token_v1";
   const AUTH_CACHE_KEY = "sa_auth_profile_v1";
-  const FILTER_KEY = "sa_shared_filters_v1";
 
   function loadCachedAuth() {
     try {
@@ -26,36 +24,11 @@
     workspace: null,
     routePlan: null,
     controllersGrouped: [], // [{ name, regions: ['R1'], telegram_id }]
-    applyingFilters: false,
     pollTimer: null,
   };
 
   function todayICT() {
     return new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
-  }
-
-  function getSharedFilters() {
-    try {
-      const raw = JSON.parse(localStorage.getItem(FILTER_KEY) || "{}");
-      return {
-        region: raw.region || "",
-        dealer: raw.dealer || "",
-        fromDate: raw.fromDate || "",
-        toDate: raw.toDate || "",
-      };
-    } catch {
-      return { region: "", dealer: "", fromDate: "", toDate: "" };
-    }
-  }
-
-  function setSharedFilters(patch) {
-    const cur = getSharedFilters();
-    const next = { ...cur, ...patch };
-    if ("region" in patch && patch.region !== cur.region) next.dealer = "";
-    try {
-      localStorage.setItem(FILTER_KEY, JSON.stringify(next));
-    } catch {}
-    return next;
   }
 
   function esc(s) {
@@ -377,10 +350,9 @@
       }
     }
 
-    const sf = getSharedFilters();
     let selDay = String(Number(today.slice(8, 10)));
-    let selReg = sf.region || "";
-    let selDealer = sf.dealer || "";
+    let selReg = "";
+    let selDealer = "";
     let q = "";
 
     const allEntries = Object.entries(state.routePlan.plans || {}).map(([empId, p]) => ({
@@ -480,8 +452,8 @@
         </div>`;
 
       page.querySelector("#sa-p-day").onchange = (e) => { selDay = e.target.value; draw(); };
-      page.querySelector("#sa-p-reg").onchange = (e) => { selReg = e.target.value; selDealer = ""; setSharedFilters({ region: selReg, dealer: "" }); draw(); };
-      page.querySelector("#sa-p-dlr").onchange = (e) => { selDealer = e.target.value; setSharedFilters({ dealer: selDealer }); draw(); };
+      page.querySelector("#sa-p-reg").onchange = (e) => { selReg = e.target.value; selDealer = ""; draw(); };
+      page.querySelector("#sa-p-dlr").onchange = (e) => { selDealer = e.target.value; draw(); };
       page.querySelector("#sa-p-q").oninput = (e) => { q = e.target.value; draw(); };
       page.querySelector("#sa-plan-export").onclick = () => {
         const hdr = ["Emp ID", "SA Name", "Region", "Dealer", "Date", "Planned Villages", "Converted Communes", "Status"];
@@ -507,8 +479,7 @@
       return;
     }
 
-    const sf = getSharedFilters();
-    let day = sf.fromDate || todayICT();
+    let day = todayICT();
     let q = "";
     let activeTab = "wrong"; // "sas" | "all" | "on" | "wrong" | "noplan"
     page.innerHTML = `<div style="padding:30px;color:#64748b">Loading ${esc(ctrl.name)} Wrong Plan Alerts…</div>`;
@@ -664,11 +635,10 @@
         page.querySelectorAll(".sa-c-tab").forEach((btn) => {
           btn.onclick = () => { activeTab = btn.dataset.tab; drawTable(); };
         });
-        page.querySelector("#sa-c-day").onchange = (ev) => { day = ev.target.value; setSharedFilters({ fromDate: day, toDate: day }); loadAndDraw(); };
+        page.querySelector("#sa-c-day").onchange = (ev) => { day = ev.target.value; loadAndDraw(); };
         page.querySelector("#sa-c-q").oninput = (ev) => { q = ev.target.value; drawTable(); };
         page.querySelectorAll(".sa-goto-map").forEach((btn) => {
           btn.onclick = () => {
-            setSharedFilters({ region: btn.dataset.reg, dealer: btn.dataset.dlr, fromDate: day, toDate: day });
             location.hash = "#live-map";
           };
         });
@@ -682,13 +652,12 @@
     const page = mountCustomPage();
     if (!page) return;
     const today = todayICT();
-    const shared = getSharedFilters();
     const monthStart = `${today.slice(0, 8)}01`;
-    let fromDate = shared.fromDate || monthStart;
-    let toDate = shared.toDate || today;
+    let fromDate = monthStart;
+    let toDate = today;
     if (fromDate > toDate) fromDate = toDate;
-    let regionFilter = shared.region || "";
-    let dealerFilter = shared.dealer || "";
+    let regionFilter = "";
+    let dealerFilter = "";
     let searchQ = "";
     let activeTab = "matrix";
 
@@ -929,12 +898,12 @@
 
         page.querySelector("#sa-pc-tab-m").onclick = () => { activeTab = "matrix"; draw(); };
         page.querySelector("#sa-pc-tab-c").onclick = () => { activeTab = "commune"; draw(); };
-        page.querySelector("#sa-pc-from").onchange = (ev) => { fromDate = ev.target.value || today; if (fromDate > toDate) toDate = fromDate; setSharedFilters({ fromDate, toDate }); loadAndDraw(); };
-        page.querySelector("#sa-pc-to").onchange = (ev) => { toDate = ev.target.value || today; if (toDate < fromDate) fromDate = toDate; setSharedFilters({ fromDate, toDate }); loadAndDraw(); };
-        page.querySelector("#sa-pc-reg").onchange = (ev) => { regionFilter = ev.target.value; dealerFilter = ""; setSharedFilters({ region: regionFilter, dealer: "" }); draw(); };
-        page.querySelector("#sa-pc-dlr").onchange = (ev) => { dealerFilter = ev.target.value; setSharedFilters({ dealer: dealerFilter }); draw(); };
+        page.querySelector("#sa-pc-from").onchange = (ev) => { fromDate = ev.target.value || today; if (fromDate > toDate) toDate = fromDate; loadAndDraw(); };
+        page.querySelector("#sa-pc-to").onchange = (ev) => { toDate = ev.target.value || today; if (toDate < fromDate) fromDate = toDate; loadAndDraw(); };
+        page.querySelector("#sa-pc-reg").onchange = (ev) => { regionFilter = ev.target.value; dealerFilter = ""; draw(); };
+        page.querySelector("#sa-pc-dlr").onchange = (ev) => { dealerFilter = ev.target.value; draw(); };
         page.querySelector("#sa-pc-q").oninput = (ev) => { searchQ = ev.target.value; draw(); };
-        page.querySelector("#sa-pc-clear").onclick = () => { regionFilter = ""; dealerFilter = ""; searchQ = ""; setSharedFilters({ region: "", dealer: "" }); draw(); };
+        page.querySelector("#sa-pc-clear").onclick = () => { regionFilter = ""; dealerFilter = ""; searchQ = ""; draw(); };
         page.querySelector("#sa-pc-csv").onclick = () => {
           const lines = [];
           if (activeTab === "matrix") {
@@ -973,88 +942,8 @@
       renderControllerSubPage(name);
     } else {
       hideCustomPage();
-      setTimeout(applySharedFiltersToCurrentPage, 160);
-      setTimeout(applySharedFiltersToCurrentPage, 550);
     }
   }
-
-  // =========================================================================
-  // 4. GLOBAL LINKED FILTERS ACROSS ALL PAGES (Region, Dealer, From/To Date)
-  // =========================================================================
-  function isRegionSelect(sel) {
-    if (!sel || sel.tagName !== "SELECT") return false;
-    const txt = Array.from(sel.options).map((o) => o.textContent.trim()).join("|");
-    return /All regions/i.test(txt) && /\bR1\b/.test(txt);
-  }
-  function isDealerSelect(sel) {
-    if (!sel || sel.tagName !== "SELECT") return false;
-    const first = sel.options[0]?.textContent?.trim() || "";
-    return /^All dealers/i.test(first);
-  }
-  function dateKind(inp) {
-    if (!inp || inp.tagName !== "INPUT" || inp.type !== "date") return "";
-    const lbl = (inp.closest("label")?.textContent || "").toLowerCase();
-    if (lbl.includes("from")) return "fromDate";
-    if (lbl.includes("to")) return "toDate";
-    return "";
-  }
-
-  function setNativeVal(el, val) {
-    if (!el || el.value === val) return false;
-    const proto = el.tagName === "SELECT" ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
-    const desc = Object.getOwnPropertyDescriptor(proto, "value");
-    if (desc?.set) desc.set.call(el, val);
-    else el.value = val;
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
-  }
-
-  function applySharedFiltersToCurrentPage() {
-    if (location.hash === "#plan-sa" || location.hash.startsWith("#controller/")) return;
-    const sf = getSharedFilters();
-    state.applyingFilters = true;
-    try {
-      const selects = document.querySelectorAll("main select, section select");
-      let regSel = null, dlrSel = null;
-      selects.forEach((s) => {
-        if (isRegionSelect(s)) regSel = s;
-        else if (isDealerSelect(s)) dlrSel = s;
-      });
-      if (regSel && sf.region !== undefined) {
-        const hasOpt = Array.from(regSel.options).some((o) => o.value === sf.region);
-        if (hasOpt) setNativeVal(regSel, sf.region);
-      }
-      if (dlrSel && sf.dealer) {
-        setTimeout(() => {
-          const hasOpt = Array.from(dlrSel.options).some((o) => o.value === sf.dealer);
-          if (hasOpt) {
-            state.applyingFilters = true;
-            setNativeVal(dlrSel, sf.dealer);
-            state.applyingFilters = false;
-          }
-        }, 120);
-      }
-      document.querySelectorAll('main input[type="date"], section input[type="date"]').forEach((inp) => {
-        const k = dateKind(inp);
-        if (k && sf[k] && inp.value !== sf[k]) setNativeVal(inp, sf[k]);
-      });
-    } finally {
-      setTimeout(() => { state.applyingFilters = false; }, 220);
-    }
-  }
-
-  document.addEventListener("change", (e) => {
-    if (state.applyingFilters) return;
-    const t = e.target;
-    if (!t || t.closest("#sa-auth-gate") || t.closest("#sa-custom-page")) return;
-    if (isRegionSelect(t)) setSharedFilters({ region: t.value });
-    else if (isDealerSelect(t)) setSharedFilters({ dealer: t.value });
-    else {
-      const dk = dateKind(t);
-      if (dk) setSharedFilters({ [dk]: t.value });
-    }
-  }, true);
 
   // =========================================================================
   // 5. LIVE MAP: Hide Filters / Hide Panel / Full Screen Map Toggle Controls
