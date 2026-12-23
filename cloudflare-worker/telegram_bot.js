@@ -3,6 +3,7 @@
 
 import { handleApproveCallback } from "./api_auth.js";
 import { handleCrudMutation } from "./api_workspace.js";
+import { extractTelegramVoice, transcribeTelegramVoice } from "./voice_stt.js";
 import {
   GLOBAL_MANAGEMENT_USER_IDS,
   addDaysStr,
@@ -774,10 +775,26 @@ async function sendHermesAlert(db, env, component, errMsg) {
 
 export { sendHermesAlert };
 
+async function resolveVoiceReason(env, msg, text) {
+  const voiceInfo = extractTelegramVoice(msg);
+  if (!voiceInfo) return { reason: text, voiceText: "" };
+  if (text) return { reason: text, voiceText: text };
+  try {
+    const stt = await transcribeTelegramVoice(env, voiceInfo);
+    if (stt?.text) {
+      return { reason: `🎙 ${stt.text}`, voiceText: stt.text };
+    }
+  } catch (err) {
+    console.warn("SA voice transcription failed:", err?.message || err);
+  }
+  return { reason: "🎙 [Voice Reason]", voiceText: "" };
+}
+
 async function saveMissingReason(db, env, msg, text) {
   const alert = msg.reply_to_message;
   const botId = Number(String(env.TELEGRAM_BOT_TOKEN || "").split(":")[0]);
-  if (!botId || !alert?.from?.is_bot || Number(alert.from.id) !== botId || !text || msg.location || looksLikeSaleForm(text)) {
+  const hasVoice = Boolean(msg.voice || msg.audio);
+  if (!botId || !alert?.from?.is_bot || Number(alert.from.id) !== botId || (!text && !hasVoice) || msg.location || (text && looksLikeSaleForm(text))) {
     return false;
   }
 
@@ -788,7 +805,9 @@ async function saveMissingReason(db, env, msg, text) {
       : null);
   if (!window) return false;
 
-  const reason = text.replace(/(?<![\p{L}\p{N}_])@[A-Za-z0-9_]{5,32}\b/gu, " ").replace(/\s+/g, " ").replace(/^[ |,-]+|[ |,-]+$/g, "");
+  const resolved = await resolveVoiceReason(env, msg, text);
+  const rawReason = resolved.reason || "";
+  const reason = rawReason.replace(/(?<![\p{L}\p{N}_])@[A-Za-z0-9_]{5,32}\b/gu, " ").replace(/\s+/g, " ").replace(/^[ |,-]+|[ |,-]+$/g, "");
   if (!reason || !msg.message_id || !alert.message_id) return true;
 
   // Older Worker alerts have no message ID on the row. Match their exact local window.
@@ -802,7 +821,7 @@ async function saveMissingReason(db, env, msg, text) {
   const senderId = Number(msg.from.id);
   await db.prepare(
     `UPDATE missing_sale_photo_alerts
-     SET reason_text = ?, reason_submitted_at = ?, reason_message_id = ?,
+     SET reason_text = ?, voice_to_text = COALESCE(NULLIF(?, ''), voice_to_text), reason_submitted_at = ?, reason_message_id = ?,
          alert_message_id = COALESCE(alert_message_id, ?)
      WHERE group_id = ? AND telegram_user_id = ?
        AND (alert_message_id = ? OR (alert_message_id IS NULL AND window_end = ?))
@@ -810,8 +829,8 @@ async function saveMissingReason(db, env, msg, text) {
        AND (reason_submitted_at IS NULL OR reason_submitted_at <= ?)
        AND (reason_message_id IS NOT ? OR reason_text IS NOT ?)
        AND EXISTS (SELECT 1 FROM sa_users WHERE group_id = ? AND telegram_user_id = ? AND is_from_list = 1)`
-  ).bind(reason, submittedAt, msg.message_id, alert.message_id, groupId, senderId, alert.message_id, windowEnd,
-    msg.message_id, submittedAt, msg.message_id, reason, groupId, senderId).run();
+  ).bind(reason.slice(0, 500), resolved.voiceText.slice(0, 500), submittedAt, msg.message_id, alert.message_id, groupId, senderId, alert.message_id, windowEnd,
+    msg.message_id, submittedAt, msg.message_id, reason.slice(0, 500), groupId, senderId).run();
   return true;
 }
 
@@ -1157,9 +1176,20 @@ async function ingestTelegramWebhook(request, db, env) {
       .bind(todayStart, gid, tid)
       .first();
     if (openAlert?.id) {
+      let finalReason = cleanReason;
+      let finalVoiceText = "";
+      if (hasVoice && !text) {
+        const resolved = await resolveVoiceReason(env, msg, "");
+        finalReason = resolved.reason;
+        finalVoiceText = resolved.voiceText;
+      }
       await db
-        .prepare(`UPDATE missing_sale_photo_alerts SET reason_text = ?, reason_submitted_at = ? WHERE id = ?`)
-        .bind(cleanReason.slice(0, 500), nowIso, openAlert.id)
+        .prepare(
+          `UPDATE missing_sale_photo_alerts
+           SET reason_text = ?, voice_to_text = COALESCE(NULLIF(?, ''), voice_to_text), reason_submitted_at = ?
+           WHERE id = ?`
+        )
+        .bind(finalReason.slice(0, 500), finalVoiceText.slice(0, 500), nowIso, openAlert.id)
         .run();
       MEM_MISSED_TODAY.delete(missedMemKey);
     }
