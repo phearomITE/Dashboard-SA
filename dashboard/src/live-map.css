@@ -130,4 +130,38 @@
 .live-map-section .map-panel-head{height:36px!important;min-height:36px!important;padding:4px 9px!important}
 @media(min-width:1000px){.live-map-section .map-board{grid-template-columns:minmax(0,1fr) 250px!important}}
 .live-map-section:not(.sa-hide-top) .field-map{height:clamp(540px,78vh,1150px)!important}
-@media(max-width:740px){.live-map-section .map-filter-panel input,.live-map-section .map-filter-panel select,.live-map-section .map-multi-trigger,.live-map-section .upload-dealers{height:34px!important;min-height:34px!important}.live-map-section:not(.sa-hide-top) .field-map{height:65vh!important;min-height:380px}}
+.live-map-section.sa-hide-top .field-map{height:calc(100vh - 140px)!important}
+.live-map-section .map-board.panel-hidden{grid-template-columns:minmax(0,1fr)!important}
+.so-clear-btn{height:28px;padding:0 10px;border:1px solid #dbe2ea;border-radius:7px;background:#fff;color:#475569;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap}
+.so-clear-btn:hover:not(:disabled){border-color:#0f5c43;color:#0f5c43}
+.so-clear-btn:disabled{opacity:.45;cursor:default}
+
+.so-kpi-ribbon{display:grid;grid-template-columns:repeat(6,minmax(0,1fr)) minmax(230px,1.55fr);gap:8px;align-items:stretch}
+.so-kpi-card{display:flex;align-items:center;gap:9px;background:#ffffff;border:1px solid #e5e9ed;border-radius:10px;padding:8px 11px;text-align:left;min-width:0;box-shadow:0 1px 2px rgba(15,23,42,.03)}
+.so-kpi-card.clickable{cursor:pointer;transition:border-color .15s,box-shadow .15s,transform .12s}
+.so-kpi-card.clickable:hover{border-color:#0f5c43;box-shadow:0 3px 10px rgba(15,92,67,.1);transform:translateY(-1px)}
+.so-kpi-card small{display:block;font-size:10.5px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.so-kpi-card strong{display:block;font-size:16px;font-weight:750;color:#0f172a;line-height:1.2;margin-top:1px}
+.so-kpi-ico{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;flex-shrink:0}
+.so-kpi-ico.teal{background:#ecfdf5;color:#0f766e}
+.so-kpi-ico.green{background:#ecfdf5;color:#059669}
+.so-kpi-ico.amber{background:#fff7ed;color:#c2410c}
+.so-kpi-ico.blue{background:#eff6ff;color:#1d4ed8}
+.so-kpi-ico.emerald{background:#f0fdf4;color:#15803d}
+.so-kpi-ico.red{background:#fef2f2;color:#dc2626}
+.so-kpi-geo-card{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;background:#ffffff;border:1px solid #e5e9ed;border-radius:10px;padding:8px 12px;align-items:center;box-shadow:0 1px 2px rgba(15,23,42,.03)}
+.so-kpi-geo-card strong{display:block;font-size:13.5px;font-weight:750;color:#0f172a;white-space:nowrap}
+.so-kpi-geo-card strong small{font-size:11px;font-weight:500;color:#64748b}
+.so-kpi-geo-card span{display:block;font-size:10px;color:#64748b;margin-top:1px}
+
+.so-map-pill{display:inline-flex;align-items:center;gap:4px;height:27px;padding:0 10px;border-radius:7px;font-size:11px;font-weight:650;cursor:pointer;white-space:nowrap;transition:all .15s}
+.so-map-pill.dark{background:#0f4f3c;color:#ffffff;border:1px solid #0f4f3c}
+.so-map-pill.dark:hover,.so-map-pill.dark.active{background:#0b3b2c}
+.so-map-pill.outline{background:#ffffff;color:#1e293b;border:1px solid #d5dde5}
+.so-map-pill.outline:hover,.so-map-pill.outline.active{border-color:#0f4f3c;color:#0f4f3c;background:#f0fdf4}
+.so-refresh-btn{width:27px;height:27px;border:1px solid #d5dde5;border-radius:7px;background:#ffffff;color:#334155;display:grid;place-items:center;cursor:pointer}
+.so-refresh-btn:hover{border-color:#0f4f3c;color:#0f4f3c}
+.legend-wrong{background:#dc2626;border-radius:50%}
+
+@media(max-width:1280px){.so-kpi-ribbon{grid-template-columns:repeat(4,minmax(0,1fr))}.so-kpi-geo-card{grid-column:span 2}}
+@media(max-width:740px){.so-kpi-ribbon{grid-template-columns:repeat(2,minmax(0,1fr))}.so-kpi-geo-card{grid-column:span 2}.so-map-pill.outline{display:none}.live-map-section .map-filter-panel input,.live-map-section .map-filter-panel select,.live-map-section .map-multi-trigger,.live-map-section .upload-dealers{height:34px!important;min-height:34px!important}.live-map-section:not(.sa-hide-top) .field-map{height:65vh!important;min-height:380px}}

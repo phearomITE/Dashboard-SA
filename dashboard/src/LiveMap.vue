@@ -1,6 +1,6 @@
 <script setup>
 import {computed,onMounted,onUnmounted,reactive,ref,watch} from 'vue'
-import {ArrowLeft,ArrowRight,Building2,ChevronRight,Download,LocateFixed,MapPin,RefreshCw,Route,Search,Upload,Users,X} from 'lucide-vue-next'
+import {AlertTriangle,ArrowLeft,ArrowRight,Building2,CalendarCheck2,ChevronRight,Download,FileWarning,LocateFixed,MapPin,Maximize2,Monitor,RefreshCw,Route,Search,Upload,Users,X} from 'lucide-vue-next'
 import {initials,num,useWorkspace} from './workspace'
 import CheckinMap from './CheckinMap.vue'
 import ProfileAvatar from './ProfileAvatar.vue'
@@ -13,6 +13,18 @@ const records=ref([]),reportRecords=ref([]),missRecords=ref([]),dealers=ref([]),
 const selected=ref(''),focused=ref(null),search=ref(''),dialog=ref(null),file=ref(null),uploadError=ref(''),uploading=ref(false)
 const checkInDetailOpen=ref(false),detailSearch=ref('')
 const groupDetailOpen=ref(false),groupDetailSearch=ref(''),groupStatusFilter=ref('All')
+const hideFilters=ref(false),hidePanel=ref(false),tvView=ref(false),mapSectionRef=ref(null)
+function toggleFullMap(){
+  const el=mapSectionRef.value
+  if(!el)return
+  if(!document.fullscreenElement){el.requestFullscreen?.().catch(()=>{})}
+  else{document.exitFullscreen?.().catch(()=>{})}
+}
+function toggleTvView(){
+  tvView.value=!tvView.value
+  if(tvView.value){hideFilters.value=true;hidePanel.value=true}
+  else{hideFilters.value=false;hidePanel.value=false}
+}
 const reasons=ref({})
 const clock=stamp=>new Date(stamp).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'})
 function formatDetailDate(stamp){
@@ -317,41 +329,77 @@ function template(){
 }
 </script>
 <template>
-  <section class="live-map-section">
-    <div class="map-filter-panel panel">
+  <section ref="mapSectionRef" class="live-map-section" :class="{'sa-hide-top':hideFilters,'sa-hide-panel':hidePanel,'sa-tv-mode':tvView}">
+    <div v-show="!hideFilters" class="map-filter-panel panel">
       <div class="map-filter-grid"><label class="day-field">From Date<input type="date" v-model="fromDate" :max="toDate||today"></label>
         <label class="day-field">To Date<input type="date" v-model="toDate" :min="fromDate" :max="today"></label>
         <div v-for="[key,label] in fields.slice(0,2)" :key="key" class="map-filter-field"><span>{{label}}</span>
           <MapMultiSelect :label="label" :options="options(key)" :model-value="filters[key]" @update:model-value="changeFilter(key,$event)" /></div>
-        <div class="map-search"><label for="employee-search">Search employee</label><div><Search :size="15"/><input id="employee-search" type="search" v-model="search" placeholder="Name, username, or ID"></div></div>
+        <div class="map-search"><label for="employee-search">Search employee</label><div><Search :size="14"/><input id="employee-search" type="search" v-model="search" placeholder="Employee ID or name..."></div></div>
         <label v-for="[key,label] in fields.slice(2)" :key="key">{{label}}
-        <select :aria-label="label" :value="filters[key]" @change="changeFilter(key,$event.target.value)"><option value="">All {{({region:'regions',dealer:'dealers',province:'provinces',district:'districts',commune:'communes'})[key]}}</option>
+        <select :aria-label="label" :value="filters[key]" @change="changeFilter(key,$event.target.value)"><option value="">All {{({region:'Regions',dealer:'Dealers',province:'Provinces',district:'Districts',commune:'Communes'})[key]}}</option>
           <option v-for="v in options(key)" :key="v">{{v}}</option></select></label>
-        <div class="map-filter-actions"><button v-if="hasFilters" class="map-back" @click="clear">Clear filters</button>
-          <button class="btn upload-dealers" @click="openImport"><Upload :size="15"/>Dealer locations</button></div>
+        <div class="map-filter-actions">
+          <button type="button" class="so-clear-btn" :disabled="!hasFilters&&!selected" @click="clear">← Clear</button>
+          <button type="button" class="btn upload-dealers" title="Upload dealer locations" @click="openImport"><Upload :size="13"/></button>
+        </div>
       </div>
     </div>
-    <div class="map-coverage" aria-label="Filtered geographic coverage">
-      <button type="button" class="cov-card cov-clickable" @click="groupDetailSearch='';groupStatusFilter='All';groupDetailOpen=true"><strong>{{num(totalGroupCount)}} <small>/ {{num(activeGroupCount)}}</small></strong><span>Total Group / Active ↗</span></button>
-      <button type="button" class="cov-card cov-clickable" @click="detailSearch='';checkInDetailOpen=true"><strong>{{num(checkInSaCount)}} <small>/ {{num(rosterPool.length)}}</small></strong><span>SA Check In</span></button>
-      <button type="button" class="cov-card cov-clickable" @click="detailSearch='';checkInDetailOpen=true"><strong>{{num(events.length)}}</strong><span>Total Check In · Detail ↗</span></button>
-      <div class="cov-card"><strong>{{num(alCount)}} <small>/ {{num(rosterPool.length)}}</small></strong><span>AL</span></div>
-      <div class="cov-card"><strong>{{num(missSaCount)}} <small>/ {{num(rosterPool.length)}}</small></strong><span>Total SA Miss Report</span></div>
-      <div class="cov-card"><strong :style="{color:wrongPlanCount>0?'#dc2626':undefined}">{{num(wrongPlanCount)}}</strong><span>Wrong Plan</span></div>
-      <div class="cov-card"><strong>{{coverage.provinces}} <small>/ 25</small></strong><span>Provinces</span></div>
-      <div class="cov-card"><strong>{{coverage.districts}} <small>/ 210</small></strong><span>Districts</span></div>
-      <div class="cov-card"><strong>{{coverage.communes}} <small>/ 1652</small></strong><span>Communes</span></div>
+    <div v-show="!hideFilters" class="so-kpi-ribbon" aria-label="Filtered geographic coverage">
+      <button type="button" class="so-kpi-card clickable" @click="detailSearch='';checkInDetailOpen=true">
+        <span class="so-kpi-ico teal"><Users :size="15"/></span>
+        <div><small>Total All SA / Check-in</small><strong>{{num(rosterPool.length)}}/{{num(checkInSaCount)}}</strong></div>
+      </button>
+      <button type="button" class="so-kpi-card clickable" @click="detailSearch='';checkInDetailOpen=true">
+        <span class="so-kpi-ico green"><MapPin :size="15"/></span>
+        <div><small>Total Check-ins</small><strong>{{num(events.length)}}</strong></div>
+      </button>
+      <div class="so-kpi-card">
+        <span class="so-kpi-ico amber"><FileWarning :size="15"/></span>
+        <div><small>Missing Report</small><strong>{{num(missSaCount)}}</strong></div>
+      </div>
+      <button type="button" class="so-kpi-card clickable" @click="groupDetailSearch='';groupStatusFilter='All';groupDetailOpen=true">
+        <span class="so-kpi-ico blue"><Building2 :size="15"/></span>
+        <div><small>Total Group / Active</small><strong>{{num(totalGroupCount)}}/{{num(activeGroupCount)}}</strong></div>
+      </button>
+      <div class="so-kpi-card">
+        <span class="so-kpi-ico emerald"><CalendarCheck2 :size="15"/></span>
+        <div><small>Annual Leave</small><strong>{{num(alCount)}}</strong></div>
+      </div>
+      <div class="so-kpi-card">
+        <span class="so-kpi-ico red"><AlertTriangle :size="15"/></span>
+        <div><small>Wrong Plan</small><strong :style="{color:wrongPlanCount>0?'#dc2626':undefined}">{{num(wrongPlanCount)}}</strong></div>
+      </div>
+      <div class="so-kpi-geo-card">
+        <div><strong>{{coverage.provinces}} <small>/ 25</small></strong><span>Provinces</span></div>
+        <div><strong>{{coverage.districts}} <small>/ 210</small></strong><span>Districts</span></div>
+        <div><strong>{{coverage.communes}} <small>/ 1652</small></strong><span>Communes</span></div>
+      </div>
     </div>
     <div v-if="error" class="error-banner" role="alert">{{error}} <button @click="load()">Retry</button></div>
-    <section class="map-board panel">
+    <section class="map-board panel" :class="{'panel-hidden':hidePanel}">
       <div class="map-pane">
-        <div class="map-panel-head"><div class="map-heading"><MapPin :size="19"/><h2>Check-in map</h2></div>
-          <div class="map-head-actions"><span v-if="fromDate===today&&toDate===today" class="map-live"><i/>{{s.preview?'Sample day':'Live · 30s'}}</span>
-            <span v-else class="map-historical">Historical</span><button class="icon" aria-label="Refresh check-ins" :disabled="loading" @click="load()"><RefreshCw :size="15" :class="{spin:loading}"/></button></div></div>
+        <div class="map-panel-head">
+          <div class="map-heading"><MapPin :size="18"/><h2>Check-in map</h2></div>
+          <div class="map-head-actions">
+            <button type="button" class="so-map-pill dark" :class="{active:hideFilters}" @click="hideFilters=!hideFilters">{{hideFilters?'Show Filters':'Hide Filters'}}</button>
+            <button type="button" class="so-map-pill dark" :class="{active:hidePanel}" @click="hidePanel=!hidePanel">{{hidePanel?'Show Panel':'Hide Panel'}}</button>
+            <button type="button" class="so-map-pill dark" @click="toggleFullMap"><Maximize2 :size="12"/>Full Map</button>
+            <button type="button" class="so-map-pill outline" :class="{active:tvView}" @click="toggleTvView"><Monitor :size="12"/>TV View</button>
+            <span v-if="fromDate===today&&toDate===today" class="map-live"><i/>{{s.preview?'Sample day':'Live · 30s'}}</span>
+            <span v-else class="map-historical">Saved data</span>
+            <button class="icon so-refresh-btn" aria-label="Refresh check-ins" :disabled="loading" @click="load()"><RefreshCw :size="14" :class="{spin:loading}"/></button>
+          </div>
+        </div>
         <CheckinMap :events="events" :origins="origins" :road-routes="roadRoutes" :area-filters="filters" :selected="selected" :focused="focused" :fit-key="fitKey" @select="selectEmployee" @focus="focused=$event"/>
-        <div class="map-footer"><span><i class="legend-stop"/>Outlet check-in</span><span><i class="legend-dealer"/>Dealer origin</span><span class="map-timezone">{{s.data.timezone}}</span></div>
+        <div class="map-footer">
+          <span><i class="legend-stop"/>Outlet check-in</span>
+          <span><i class="legend-wrong"/>Wrong plan</span>
+          <span><i class="legend-dealer"/>Dealer origin</span>
+          <span class="map-timezone">Esri World Imagery &nbsp;&nbsp; {{s.data.timezone}}</span>
+        </div>
       </div>
-      <div class="route-panel">
+      <div v-show="!hidePanel" class="route-panel">
         <template v-if="employee"><div class="route-head"><button class="map-back" @click="selectEmployee('')"><ArrowLeft :size="14"/>All employees</button><h2>{{employee.name}}</h2>
           <p v-if="employee.last.reported_employee_id">Reported employee ID {{employee.last.reported_employee_id}}</p><p>Telegram ID {{selected}} · {{member?.position||'Position unavailable'}}</p></div>
           <div class="route-scroll"><div class="route-summary"><strong>Employee route · <span :style="{color: events.length < 18 ? '#dc2626' : '#008445'}">{{events.length}} Check In</span></strong>
