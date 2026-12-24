@@ -107,52 +107,18 @@ async function writePerm(db, env, email, perm) {
 export async function handleAuthRoutes(request, url, db, env) {
   const path = url.pathname;
   const method = request.method;
-  if (!env?.ASSETS_KV) return jsonResponse({ ok: false, error: "KV unavailable" }, 503);
 
-  // 1. Direct Email Sign-In (no 6-digit code) -> creates session & sends Telegram Approve_View_Page buttons if not yet approved
+  // 1. Open access: return approved Admin session immediately (no Telegram approval needed)
   if ((path === "/api/auth/signin" || path === "/api/auth/request-code") && method === "POST") {
     const body = await request.json().catch(() => ({}));
-    const email = normEmail(body.email);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return jsonResponse({ ok: false, error: "Please enter a valid email address." }, 400);
-    }
-
-    const nowIso = formatLocalISO();
-    const token = randomHex(32);
-    const existingPerm = await readPerm(db, env, email);
-    await env.ASSETS_KV.put(`_auth_sess:${token}`, JSON.stringify({ email, created_at: nowIso }), { expirationTtl: 86400 * 30 });
-
-    // Send Telegram approval card if pending (or if user explicitly requests approval)
-    if (!existingPerm || existingPerm.status !== "approved") {
-      const rid = randomHex(10);
-      await env.ASSETS_KV.put(`_auth_req:${rid}`, email, { expirationTtl: 86400 * 30 });
-      const target = (await env.ASSETS_KV.get("_approve_view_topic", "json").catch(() => null)) || {
-        chat_id: -1004464440125,
-        topic_id: null,
-      };
-      const statusLine = existingPerm?.status === "denied" ? `📌 ❌ Denied` : `📌 ⏳ Pending Approval`;
-      const msgPayload = {
-        chat_id: target.chat_id,
-        parse_mode: "HTML",
-        disable_web_page_preview: true,
-        text:
-          `🔐 <b>Dashboard-SA Access Request</b>\n` +
-          `📧 Email: <code>${email}</code>\n` +
-          `${statusLine}\n\n` +
-          `Tap any button below anytime to approve, change scope, or revoke access:`,
-        reply_markup: buildApprovalKeyboard(rid, existingPerm?.code || ""),
-      };
-      if (target.topic_id) msgPayload.message_thread_id = target.topic_id;
-      await tgApi(env, "sendMessage", msgPayload).catch(() => {});
-    }
-
+    const email = normEmail(body.email) || "sa-admin@open.local";
     return jsonResponse({
       ok: true,
-      token,
+      token: "open-access",
       email,
-      status: existingPerm?.status || "pending",
-      scope: existingPerm?.scope || "",
-      label: existingPerm?.label || "",
+      status: "approved",
+      scope: "ALL",
+      label: "All Pages (Open Access)",
     });
   }
 
@@ -186,20 +152,15 @@ export async function handleAuthRoutes(request, url, db, env) {
     });
   }
 
-  // 3. Check current session + live approval status
+  // 3. Open access: always return approved Admin session (0 D1 reads, 0 KV reads)
   if (path === "/api/auth/me" && method === "GET") {
-    const token = request.headers.get("X-Auth-Token") || url.searchParams.get("token") || "";
-    if (!token) return jsonResponse({ authenticated: false, status: "signed_out" });
-    const sess = await env.ASSETS_KV.get(`_auth_sess:${token}`, "json").catch(() => null);
-    if (!sess?.email) return jsonResponse({ authenticated: false, status: "signed_out" });
-    const perm = (await readPerm(db, env, sess.email)) || { status: "pending", scope: "" };
     return jsonResponse({
       authenticated: true,
-      email: sess.email,
-      status: perm.status || "pending",
-      scope: perm.scope || "",
-      label: perm.label || "",
-      updated_by: perm.updated_by || "",
+      email: "SA Operations Admin",
+      status: "approved",
+      scope: "ALL",
+      label: "All Pages (Open Access)",
+      updated_by: "",
     });
   }
 

@@ -8,15 +8,17 @@
   const AUTH_TOKEN_KEY = "sa_auth_token_v1";
   const AUTH_CACHE_KEY = "sa_auth_profile_v1";
 
+  const OPEN_AUTH = {
+    checked: true,
+    authenticated: true,
+    email: "SA Operations Admin",
+    status: "approved",
+    scope: "ALL",
+    label: "All Pages (Open Access)",
+  };
+
   function loadCachedAuth() {
-    try {
-      const tok = localStorage.getItem(AUTH_TOKEN_KEY);
-      const raw = JSON.parse(localStorage.getItem(AUTH_CACHE_KEY) || "null");
-      if (tok && raw && raw.authenticated && raw.status === "approved" && raw.email) {
-        return { checked: true, ...raw };
-      }
-    } catch {}
-    return { checked: false, authenticated: false, email: "", status: "signed_out", scope: "", label: "" };
+    return { ...OPEN_AUTH };
   }
 
   const state = {
@@ -51,156 +53,30 @@
   }
 
   // =========================================================================
-  // 1. AUTH GATE (Email + 6-digit Verify Code + Telegram Approve_View_Page)
+  // 1. OPEN ACCESS (Sign-in gate disabled — 0 D1 / 0 KV auth calls)
   // =========================================================================
   async function checkAuth() {
-    const token = localStorage.getItem(AUTH_TOKEN_KEY) || "";
-    if (!token) {
-      localStorage.removeItem(AUTH_CACHE_KEY);
-      state.auth = { checked: true, authenticated: false, status: "signed_out", email: "", scope: "" };
-      renderAuthOverlay();
-      return;
-    }
-    try {
-      const data = await apiJson("/api/auth/me");
-      state.auth = { checked: true, ...data };
-      if (data.authenticated && data.status === "approved") {
-        localStorage.setItem(AUTH_CACHE_KEY, JSON.stringify(data));
-      } else if (!data.authenticated || data.status === "denied") {
-        localStorage.removeItem(AUTH_CACHE_KEY);
-        if (!data.authenticated) localStorage.removeItem(AUTH_TOKEN_KEY);
-      }
-    } catch {
-      // Keep cached approved session on transient network/500 errors so refresh never logs you out
-      if (!state.auth.authenticated || state.auth.status !== "approved") {
-        state.auth = { checked: true, authenticated: false, status: "signed_out", email: "", scope: "" };
-      }
-    }
+    state.auth = { ...OPEN_AUTH };
     renderAuthOverlay();
     renderSidebarItems();
     renderCustomPage();
-    if (state.auth.authenticated && state.auth.status === "pending") {
-      clearTimeout(state.pollTimer);
-      state.pollTimer = setTimeout(checkAuth, 4000);
-    }
   }
 
   function renderAuthOverlay() {
-    let el = document.getElementById("sa-auth-gate");
-    if (state.auth.authenticated && state.auth.status === "approved") {
-      if (el) el.remove();
-      renderSidebarAccountBadge();
-      return;
-    }
-    if (!el) {
-      el = document.createElement("div");
-      el.id = "sa-auth-gate";
-      el.style.cssText =
-        "position:fixed;inset:0;z-index:9999;background:linear-gradient(135deg,#064e3b 0%,#0f766e 55%,#ecfdf5 100%);display:flex;align-items:center;justify-content:center;padding:20px;font-family:system-ui,-apple-system,sans-serif;";
-      document.body.appendChild(el);
-    }
-
-    if (state.auth.authenticated && state.auth.status === "pending") {
-      el.innerHTML = `
-        <div style="background:#fff;border-radius:16px;padding:28px 30px;width:min(440px,95vw);box-shadow:0 24px 60px rgba(0,0,0,.22);text-align:center">
-          <div style="font-size:38px;margin-bottom:8px">⏳</div>
-          <h2 style="margin:0 0 8px;font-size:20px;color:#0f172a">Waiting for Admin Approval</h2>
-          <p style="margin:0 0 14px;color:#475569;font-size:14px">Signed in as <b>${esc(state.auth.email)}</b></p>
-          <p style="margin:0 0 20px;color:#64748b;font-size:13px;background:#f8fafc;padding:12px;border-radius:10px;border:1px solid #e2e8f0">
-            Please ask Admin to tap <b>Allow</b> in Telegram:<br><code>SA_Controll → Approve_View_Page</code>.<br>This page unlocks automatically once approved.
-          </p>
-          <div style="display:flex;gap:8px;justify-content:center">
-            <button id="sa-auth-refresh" style="background:#0f766e;color:#fff;border:none;border-radius:9px;padding:9px 16px;font-weight:600;cursor:pointer">Check status</button>
-            <button id="sa-auth-signout" style="background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;border-radius:9px;padding:9px 16px;font-weight:600;cursor:pointer">Use another email</button>
-          </div>
-        </div>`;
-      el.querySelector("#sa-auth-refresh").onclick = () => checkAuth();
-      el.querySelector("#sa-auth-signout").onclick = () => doLogout();
-      return;
-    }
-
-    if (state.auth.authenticated && state.auth.status === "denied") {
-      el.innerHTML = `
-        <div style="background:#fff;border-radius:16px;padding:28px 30px;width:min(440px,95vw);box-shadow:0 24px 60px rgba(0,0,0,.22);text-align:center">
-          <div style="font-size:38px;margin-bottom:8px">🚫</div>
-          <h2 style="margin:0 0 8px;font-size:20px;color:#991b1b">Access Denied / Revoked</h2>
-          <p style="margin:0 0 18px;color:#475569;font-size:14px">Your email <b>${esc(state.auth.email)}</b> does not currently have dashboard access.</p>
-          <button id="sa-auth-signout" style="background:#0f766e;color:#fff;border:none;border-radius:9px;padding:10px 18px;font-weight:600;cursor:pointer">Sign in with another email</button>
-        </div>`;
-      el.querySelector("#sa-auth-signout").onclick = () => doLogout();
-      return;
-    }
-
-    // Simple 1-step Email Sign-In Form (no verification code; approval handled in Telegram Approve_View_Page)
-    if (el.dataset.rendered === "form") return;
-    el.dataset.rendered = "form";
-    el.innerHTML = `
-      <div style="background:#fff;border-radius:16px;padding:28px 30px;width:min(430px,95vw);box-shadow:0 24px 60px rgba(0,0,0,.22)">
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:16px">
-          <div style="width:40px;height:40px;border-radius:10px;background:#0f766e;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:17px">SA</div>
-          <div>
-            <h2 style="margin:0;font-size:19px;color:#0f172a">Dashboard-SA Sign In</h2>
-            <div style="font-size:12px;color:#64748b">Chip Mong FoodBev · Telegram Admin Approval</div>
-          </div>
-        </div>
-        <form id="sa-login-form">
-          <label style="display:block;font-size:13px;font-weight:600;color:#334155;margin-bottom:5px">Email address</label>
-          <input id="sa-login-email" type="email" required placeholder="name@example.com" style="width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #cbd5e1;border-radius:9px;font-size:14px;margin-bottom:12px" />
-          <button id="sa-signin-btn" type="submit" style="width:100%;background:#0f766e;color:#fff;border:none;border-radius:9px;padding:10px 14px;font-size:14px;font-weight:600;cursor:pointer">Sign In</button>
-        </form>
-        <div id="sa-auth-msg" style="margin-top:12px;font-size:13px;color:#475569;min-height:18px"></div>
-      </div>`;
-
-    const formEl = el.querySelector("#sa-login-form");
-    const emailInput = el.querySelector("#sa-login-email");
-    const msgEl = el.querySelector("#sa-auth-msg");
-    const signBtn = el.querySelector("#sa-signin-btn");
-
-    formEl.onsubmit = async (ev) => {
-      ev.preventDefault();
-      const email = emailInput.value.trim();
-      if (!email) { msgEl.style.color = "#dc2626"; msgEl.textContent = "Please enter your email address."; return; }
-      signBtn.disabled = true; signBtn.textContent = "Signing in…";
-      msgEl.textContent = "";
-      try {
-        const res = await apiJson("/api/auth/signin", { method: "POST", body: JSON.stringify({ email }) });
-        localStorage.setItem(AUTH_TOKEN_KEY, res.token);
-        el.dataset.rendered = "";
-        await checkAuth();
-      } catch (err) {
-        msgEl.style.color = "#dc2626";
-        msgEl.textContent = err.message;
-      } finally {
-        signBtn.disabled = false; signBtn.textContent = "Sign In";
-      }
-    };
+    const el = document.getElementById("sa-auth-gate");
+    if (el) el.remove();
+    const badge = document.getElementById("sa-user-badge");
+    if (badge) badge.remove();
   }
 
   async function doLogout() {
-    try { await apiJson("/api/auth/logout", { method: "POST" }); } catch {}
     localStorage.removeItem(AUTH_TOKEN_KEY);
     localStorage.removeItem(AUTH_CACHE_KEY);
-    state.auth = { checked: true, authenticated: false, status: "signed_out", email: "", scope: "" };
-    const el = document.getElementById("sa-auth-gate");
-    if (el) el.dataset.rendered = "";
-    await checkAuth();
   }
 
   function renderSidebarAccountBadge() {
-    const aside = document.querySelector("aside, .sidebar, nav");
-    if (!aside) return;
-    let badge = document.getElementById("sa-user-badge");
-    if (!badge) {
-      badge = document.createElement("div");
-      badge.id = "sa-user-badge";
-      badge.style.cssText = "margin:8px 12px 12px;padding:8px 10px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:11px;color:#334155;";
-      aside.appendChild(badge);
-    }
-    badge.innerHTML = `
-      <div style="font-weight:700;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(state.auth.email)}">${esc(state.auth.email)}</div>
-      <div style="color:#047857;margin:2px 0 6px">${esc(state.auth.scope === "ALL" ? "Admin (All Pages)" : "Controller: " + state.auth.scope)}</div>
-      <button id="sa-logout-btn" type="button" style="width:100%;padding:4px 8px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;font-size:11px;font-weight:600;color:#475569">Sign out</button>`;
-    badge.querySelector("#sa-logout-btn").onclick = () => doLogout();
+    const badge = document.getElementById("sa-user-badge");
+    if (badge) badge.remove();
   }
 
   // =========================================================================

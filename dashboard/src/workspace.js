@@ -12,7 +12,7 @@ export const initials = name => (name || '?').split(/\s+/u).slice(0, 2).map(w =>
 
 export function createWorkspace() {
   const s = reactive({ data: null, metrics: null, events: [], overviewRows: [], total: 0, days: 7, fromDate: '', toDate: '', kind: 'all', page: 1,
-    ready: false, preview: false, authRequired: true, signedIn: false, busy: false, loading: false, error: '', notice: '', form: null })
+    ready: false, preview: false, authRequired: false, signedIn: true, busy: false, loading: false, error: '', notice: '', form: null })
   let generation = 0
   let noticeTimer
   function notify(message) {
@@ -83,10 +83,10 @@ export function createWorkspace() {
   }
   async function start() {
     try {
-      const mode = await request('mode')
-      s.preview = mode.preview
-      s.authRequired = mode.auth_required
-      if (s.preview && s.authRequired) await request('session', 'POST', {})
+      const mode = await request('mode').catch(() => ({ preview: false, auth_required: false }))
+      s.preview = Boolean(mode?.preview)
+      s.authRequired = false
+      s.signedIn = true
       await refresh()
     } catch (e) { s.error = e.message }
     finally { s.ready = true }
