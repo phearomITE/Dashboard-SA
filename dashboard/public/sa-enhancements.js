@@ -892,29 +892,9 @@
   }
 
   function injectMapToggleButtons() {
-    if (location.hash && !location.hash.startsWith("#live-map")) return;
-    const sec = document.querySelector(".live-map-section");
-    if (!sec || document.getElementById("sa-map-toggles")) return;
-    const h2 = Array.from(sec.querySelectorAll("h2")).find((el) => /Check-in map/i.test(el.textContent || ""));
-    const headerRow = h2?.parentElement?.parentElement;
-    if (!headerRow) return;
-    ensureMapToggleCss();
-    const wrap = document.createElement("div");
-    wrap.id = "sa-map-toggles";
-    wrap.style.cssText = "display:inline-flex;align-items:center;gap:6px;margin-left:auto;margin-right:10px;flex-wrap:wrap;";
-    wrap.innerHTML = `
-      <button id="sa-btn-hide-top" type="button" class="sa-map-tbtn">Hide Filters</button>
-      <button id="sa-btn-hide-panel" type="button" class="sa-map-tbtn">Hide Panel</button>
-      <button id="sa-btn-full-map" type="button" class="sa-map-tbtn">⛶ Full Map</button>
-    `;
-    headerRow.insertBefore(wrap, headerRow.lastElementChild);
-    wrap.querySelector("#sa-btn-hide-top").onclick = () => { mapUi.hideTop = !mapUi.hideTop; applyMapLayoutClasses(); };
-    wrap.querySelector("#sa-btn-hide-panel").onclick = () => { mapUi.hidePanel = !mapUi.hidePanel; applyMapLayoutClasses(); };
-    wrap.querySelector("#sa-btn-full-map").onclick = () => {
-      mapUi.fullScreen = !mapUi.fullScreen;
-      applyMapLayoutClasses();
-    };
-    applyMapLayoutClasses();
+    // LiveMap.vue now renders native SO-style Hide Filters / Hide Panel / Full Map / TV View controls.
+    const old = document.getElementById("sa-map-toggles");
+    if (old) old.remove();
   }
 
   // =========================================================================

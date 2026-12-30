@@ -17,6 +17,7 @@ import { handleAuthRoutes } from "./api_auth.js";
 import { handleCrudMutation, handleProfilePhoto, handleWorkspace } from "./api_workspace.js";
 import { jsonResponse } from "./helpers.js";
 import { handleCronScheduled, handleTelegramWebhook, sendHermesAlert } from "./telegram_bot.js";
+import { SA_POSITIONS_20261230 } from "./sa_positions_20261230.js";
 
 const ALL_TABLES = [
   "applied_sa_masters",
@@ -190,12 +191,44 @@ async function cachedExportResponse(request, env, ctx, computeFn) {
 }
 
 const MEM_SNAP_TS = new Map();
+const KV_THROTTLE_MS = 30 * 60 * 1000; // Max 1 KV write per 30 min per endpoint (~48/day << 1,000/day free limit)
+
+function edgeCacheRequest(key) {
+  return new Request(`https://sa-edge-cache.internal/v2/${encodeURIComponent(key)}`);
+}
+
+function emptyQuotaFallback(pathname) {
+  const nowIso = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 19);
+  if (pathname === "/api/live-map") {
+    return { now: nowIso, events: [], reports: [], misses: [], dealers: [], reasons: {}, quota_fallback: true };
+  }
+  if (pathname === "/api/missing-report") {
+    return { rows: [], quota_fallback: true };
+  }
+  if (pathname === "/api/activity") {
+    return { rows: [], total: 0, quota_fallback: true };
+  }
+  if (pathname === "/api/analytics") {
+    return { series: [], previous: {}, regional: [], visitors: 0, written_alerts: 0, unwritten_alerts: 0, quota_fallback: true };
+  }
+  if (pathname === "/api/report-daily") {
+    return { rows: [], regions: [], dealers: [], individuals: [], quota_fallback: true };
+  }
+  if (pathname === "/api/report-daily/products") {
+    return { rows: [], products: [], quota_fallback: true };
+  }
+  return null;
+}
 
 async function cachedApiJson(request, env, ctx, ttlSeconds, computeFn) {
   const nowMs = Date.now();
-  const memKey = request.url;
-  const pathname = new URL(request.url).pathname;
-  const memHit = MEM_API_CACHE.get(memKey);
+  const urlObj = new URL(request.url);
+  const pathname = urlObj.pathname;
+  const exactKey = `${pathname}${urlObj.search}`;
+  const latestKey = `latest:${pathname}`;
+
+  // L1: Isolate Memory Cache (0ms, unlimited)
+  const memHit = MEM_API_CACHE.get(exactKey);
   if (memHit && memHit.exp > nowMs) {
     return new Response(memHit.body, {
       status: 200,
@@ -210,60 +243,67 @@ async function cachedApiJson(request, env, ctx, ttlSeconds, computeFn) {
     });
   }
 
-  // L2: Shared Cloudflare KV cache + 48-hour Stale-While-D1-Limited snapshot
-  const kvKey = `_api:${memKey}`;
-  const snapKey = `_snap_latest:${pathname}`;
+  // L2: Cloudflare Edge Cache API (caches.default — UNLIMITED free reads & writes!)
   let staleBody = memHit?.body || null;
-  if (env.ASSETS_KV) {
-    const highRead = await env.ASSETS_KV.get("_hermes:high_read_mode", "text").catch(() => null);
-    if (highRead) ttlSeconds = Math.max(ttlSeconds, 300);
-    const kvRaw = await env.ASSETS_KV.get(kvKey, "text").catch(() => null);
-    if (kvRaw) {
-      let bodyText = kvRaw;
-      let isFresh = true;
-      if (kvRaw.startsWith('{"__ts":')) {
-        try {
-          const parsed = JSON.parse(kvRaw);
-          bodyText = parsed.body || "";
-          isFresh = nowMs - Number(parsed.__ts || 0) < ttlSeconds * 1000;
-        } catch {}
-      }
-      if (bodyText) {
-        staleBody = bodyText;
-        if (isFresh) {
-          if (MEM_API_CACHE.size > 64) MEM_API_CACHE.clear();
-          MEM_API_CACHE.set(memKey, { exp: nowMs + ttlSeconds * 1000, body: bodyText });
-          return new Response(bodyText, {
-            status: 200,
-            headers: {
-              "Content-Type": "application/json; charset=utf-8",
-              "Cache-Control": `public, max-age=${ttlSeconds}`,
-              "X-Content-Type-Options": "nosniff",
-              "X-Frame-Options": "DENY",
-              "X-Powered-By": "Cloudflare-Workers-D1",
-              "X-Edge-Cache": "KV-HIT",
-            },
-          });
+  try {
+    if (typeof caches !== "undefined" && caches.default) {
+      const edgeHit = await caches.default.match(edgeCacheRequest(exactKey));
+      if (edgeHit) {
+        const edgeTs = Number(edgeHit.headers.get("X-Cached-At") || 0);
+        const edgeText = await edgeHit.text();
+        if (edgeText) {
+          staleBody = edgeText;
+          if (edgeTs && nowMs - edgeTs < ttlSeconds * 1000) {
+            if (MEM_API_CACHE.size > 64) MEM_API_CACHE.clear();
+            MEM_API_CACHE.set(exactKey, { exp: nowMs + ttlSeconds * 1000, body: edgeText });
+            return new Response(edgeText, {
+              status: 200,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": `public, max-age=${ttlSeconds}`,
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "X-Powered-By": "Cloudflare-Workers-Edge",
+                "X-Edge-Cache": "EDGE-HIT",
+              },
+            });
+          }
         }
       }
     }
-  }
+  } catch {}
+
+  const snapKey = `_snap_latest:${pathname}`;
 
   try {
     const data = await computeFn();
     const body = JSON.stringify(data);
     if (MEM_API_CACHE.size > 64) MEM_API_CACHE.clear();
-    MEM_API_CACHE.set(memKey, { exp: nowMs + ttlSeconds * 1000, body });
+    MEM_API_CACHE.set(exactKey, { exp: nowMs + ttlSeconds * 1000, body });
+
+    // Always save to Cloudflare Edge Cache (7-day TTL, 0 KV writes, unlimited!)
+    if (typeof caches !== "undefined" && caches.default) {
+      const makeEdgeResp = () =>
+        new Response(body, {
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "public, max-age=604800",
+            "X-Cached-At": String(nowMs),
+          },
+        });
+      ctx.waitUntil(caches.default.put(edgeCacheRequest(exactKey), makeEdgeResp()).catch(() => {}));
+      ctx.waitUntil(caches.default.put(edgeCacheRequest(latestKey), makeEdgeResp()).catch(() => {}));
+    }
+
+    // Throttled KV backup: max 1 write per 30 min per endpoint (7-day TTL) so KV never hits 1,000/day limit!
     if (env.ASSETS_KV) {
-      const wrapped = JSON.stringify({ __ts: nowMs, body });
-      // Store 48-hour snapshot so every page still renders even if D1 hits daily limit
-      ctx.waitUntil(env.ASSETS_KV.put(kvKey, wrapped, { expirationTtl: 172800 }).catch(() => {}));
       const lastSnap = MEM_SNAP_TS.get(pathname) || 0;
-      if (nowMs - lastSnap >= 900000) {
+      if (nowMs - lastSnap >= KV_THROTTLE_MS) {
         MEM_SNAP_TS.set(pathname, nowMs);
-        ctx.waitUntil(env.ASSETS_KV.put(snapKey, body, { expirationTtl: 172800 }).catch(() => {}));
+        ctx.waitUntil(env.ASSETS_KV.put(snapKey, body, { expirationTtl: 604800 }).catch(() => {}));
       }
     }
+
     return new Response(body, {
       status: 200,
       headers: {
@@ -276,13 +316,24 @@ async function cachedApiJson(request, env, ctx, ttlSeconds, computeFn) {
       },
     });
   } catch (err) {
-    // D1 daily limit or transient outage: serve stale exact-URL or latest endpoint snapshot with HTTP 200!
+    // D1 daily limit or transient outage: serve saved Edge Cache -> KV Snapshot -> Graceful fallback (200 OK like SO!)
+    if (!staleBody && typeof caches !== "undefined" && caches.default) {
+      try {
+        const latestHit = await caches.default.match(edgeCacheRequest(latestKey));
+        if (latestHit) staleBody = await latestHit.text();
+      } catch {}
+    }
     if (!staleBody && env.ASSETS_KV) {
-      staleBody = await env.ASSETS_KV.get(snapKey, "text").catch(() => null);
+      staleBody =
+        (await env.ASSETS_KV.get(snapKey, "text").catch(() => null)) ||
+        (await env.ASSETS_KV.get(`_api:${request.url}`, "text").catch(() => null));
+      if (staleBody && staleBody.startsWith('{"__ts":')) {
+        try { staleBody = JSON.parse(staleBody).body || null; } catch {}
+      }
     }
     if (staleBody) {
       if (MEM_API_CACHE.size > 64) MEM_API_CACHE.clear();
-      MEM_API_CACHE.set(memKey, { exp: nowMs + 120000, body: staleBody });
+      MEM_API_CACHE.set(exactKey, { exp: nowMs + 120000, body: staleBody });
       return new Response(staleBody, {
         status: 200,
         headers: {
@@ -290,10 +341,25 @@ async function cachedApiJson(request, env, ctx, ttlSeconds, computeFn) {
           "Cache-Control": "public, max-age=120",
           "X-Content-Type-Options": "nosniff",
           "X-Frame-Options": "DENY",
-          "X-Powered-By": "Cloudflare-Workers-KV-Snapshot",
+          "X-Powered-By": "Cloudflare-Workers-Snapshot",
           "X-Edge-Cache": "STALE-D1-LIMIT",
         },
       });
+    }
+    const isQuotaErr = /daily (?:row )?(?:read|write) limit|D1_ERROR/i.test(String(err?.message || err || ""));
+    if (isQuotaErr) {
+      const fb = emptyQuotaFallback(pathname);
+      if (fb) {
+        return new Response(JSON.stringify(fb), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            "X-Powered-By": "Cloudflare-Workers-QuotaFallback",
+            "X-Edge-Cache": "QUOTA-FALLBACK",
+          },
+        });
+      }
     }
     throw err;
   }
@@ -556,7 +622,28 @@ export default {
 
   async scheduled(_controller, env, ctx) {
     ctx.waitUntil(
-      handleCronScheduled(env.DB, env).catch((err) =>
+      (async () => {
+        try {
+          // One-time sync of New Convert SA positions (246 SAs) to D1 once D1 quota is available
+          const doneKey = "_sa_pos_20261230_done";
+          const alreadyDone = env.ASSETS_KV ? await env.ASSETS_KV.get(doneKey, "text").catch(() => null) : null;
+          if (!alreadyDone && env.DB) {
+            const entries = Object.entries(SA_POSITIONS_20261230);
+            for (let i = 0; i < entries.length; i += 50) {
+              const stmts = entries.slice(i, i + 50).map(([emp, pos]) =>
+                env.DB.prepare("UPDATE sa_list SET position = ? WHERE employee_id = ?").bind(pos, emp)
+              );
+              await env.DB.batch(stmts);
+            }
+            if (env.ASSETS_KV) {
+              await env.ASSETS_KV.put(doneKey, "1", { expirationTtl: 86400 * 365 }).catch(() => {});
+            }
+          }
+        } catch {
+          // Will retry automatically on next cron tick after D1 quota resets
+        }
+        await handleCronScheduled(env.DB, env);
+      })().catch((err) =>
         sendHermesAlert(env.DB, env, "cron_scheduler", err?.stack || err?.message || String(err))
       )
     );

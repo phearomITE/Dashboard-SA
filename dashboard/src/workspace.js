@@ -1,8 +1,9 @@
 import { inject, reactive } from 'vue'
 
+export const apiBase = () => (import.meta.env.BASE_URL || '/').replace(/\/+$/, '') + '/api/'
 export const workspaceKey = Symbol('workspace')
 export const useWorkspace = () => inject(workspaceKey)
-export const positions = ['SA', 'SA Support WS', 'Commando', 'SA Team Leader']
+export const positions = ['SA Critical Location', 'SA Water', 'Sales Commando', 'SA', 'SA Support WS', 'Commando', 'SA Team Leader']
 export const shifts = ['6:30am-4:30pm', '7:00am-5:00pm', '7:30am-5:00pm', '9:00am-8:00pm']
 export const eventNames = { reports: 'Sale report', pins: 'Location pin', alerts: 'Missing alert' }
 export const num = n => Number(n || 0).toLocaleString()
@@ -28,7 +29,7 @@ export function createWorkspace() {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 20000);
       try {
-        res = await fetch('/api/' + path, { method, headers: { 'X-Fieldline-Request': '1',
+        res = await fetch(apiBase() + path, { method, headers: { 'X-Fieldline-Request': '1',
           ...(body === undefined || file ? {} : { 'Content-Type': 'application/json' }) },
           body: file ? body : body === undefined ? undefined : JSON.stringify(body), cache: 'no-store', signal: controller.signal })
         if (![429,500,502,503,504].includes(res.status) || attempt === attempts-1) break;

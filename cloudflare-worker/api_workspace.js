@@ -16,6 +16,8 @@ import {
   regionFromGroup,
 } from "./helpers.js";
 
+import { SA_POSITIONS_20261230 } from "./sa_positions_20261230.js";
+
 export async function handleWorkspace(db) {
   const now = localNowDate();
   const nowIso = formatLocalISO(now);
@@ -128,7 +130,7 @@ export async function handleWorkspace(db) {
       region: row.region,
       dealer: dealerCode,
       controller,
-      position: row.position,
+      position: SA_POSITIONS_20261230[String(row.employee_id || "").trim()] || row.position,
       shift: row.working_time,
       break_alert: "12:00pm-1:00pm",
       status,
