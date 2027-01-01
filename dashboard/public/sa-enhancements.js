@@ -815,7 +815,7 @@
   }
 
   async function renderCommuneFirstCheckPage() {
-    const page = showCustomPage();
+    const page = mountCustomPage();
     if (!page) return;
     let selectedDate = todayICT();
     let regionFilter = "";
