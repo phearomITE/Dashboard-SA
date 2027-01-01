@@ -127,8 +127,8 @@ const filtered=computed(()=>rows.value.filter(row=>{
   return match&&(status.value==='All statuses'||row.enabled===(status.value==='Enabled'))&&(region.value==='All regions'||row.region===region.value)
     &&(props.page!=='roster'||((dealer.value==='All dealers'||row.dealer===dealer.value)&&(shiftFilter.value==='All working times'||row.shift===shiftFilter.value)&&(controller.value==='All controllers'||row.controller===controller.value)))
 }))
-const pages=computed(()=>Math.max(1,Math.ceil(filtered.value.length/12)))
-const visible=computed(()=>filtered.value.slice((currentPage.value-1)*12,currentPage.value*12))
+const pages=computed(()=>props.page==='roster'?1:Math.max(1,Math.ceil(filtered.value.length/12)))
+const visible=computed(()=>props.page==='roster'?filtered.value:filtered.value.slice((currentPage.value-1)*12,currentPage.value*12))
 watch([query,status,region,dealer,shiftFilter,controller],()=>{currentPage.value=1})
 watch(pages,v=>{currentPage.value=Math.min(currentPage.value,v)})
 function manage(row){
@@ -186,7 +186,7 @@ async function submitUploadMaster(){
       <button v-if="page==='roster'" class="btn" @click="openUploadMaster"><Upload :size="15"/>Upload Master SA</button>
       <button v-if="page==='roster'" class="btn" @click="exportRosterCsv"><Download :size="15"/>Export Master SA</button>
       <span class="record-count">{{num(filtered.length)}} {{labels[page]}}</span></div>
-    <div class="table-scroll"><table :class="{'roster-table':page==='roster'}"><thead><tr><th v-for="c in columns[page]" :key="c">{{c}}</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
+    <div class="table-scroll" :class="{'roster-scroll':page==='roster'}" :style="page==='roster'?{maxHeight:'calc(100vh - 275px)',overflow:'auto'}:undefined"><table :class="{'roster-table':page==='roster'}"><thead :style="page==='roster'?{position:'sticky',top:0,zIndex:2,background:'#f8fafc'}:undefined"><tr><th v-for="c in columns[page]" :key="c" :style="page==='roster'?{position:'sticky',top:0,background:'#f8fafc',zIndex:2}:undefined">{{c}}</th><th :style="page==='roster'?{position:'sticky',top:0,background:'#f8fafc',zIndex:2}:undefined"><span class="sr-only">Actions</span></th></tr></thead><tbody>
       <tr v-for="r in visible" :key="r.id||r.scope+'-'+r.telegram_id">
         <td v-if="page==='roster'" class="roster-id">{{r.telegram_id||'—'}}</td>
         <td v-if="page==='roster'" class="roster-id">{{r.employee_id||'—'}}</td>
@@ -200,7 +200,8 @@ async function submitUploadMaster(){
         <td><div class="row-actions"><button v-if="['roster','products','controllers'].includes(page)" class="icon action-icon" :aria-label="'Edit '+r.name" title="Edit" @click="edit(r)"><Pencil :size="15"/></button><button v-if="['roster','products','controllers'].includes(page)" class="icon action-icon danger-action" :aria-label="'Delete '+r.name" title="Delete" @click="remove(r)"><Trash2 :size="15"/></button><a v-if="page==='groups'" class="btn group-al-link" :href="'#annual-leave/'+r.id"><CalendarClock :size="14"/>AL</a><button class="icon action-icon" :aria-label="'Manage '+r.name" @click="manage(r)"><MoreHorizontal :size="17"/></button></div></td>
       </tr></tbody></table></div>
       <div v-if="!visible.length" class="empty"><component :is="icons[page]"/><strong>{{rows.length?'No matching records':'No '+labels[page]+' yet'}}</strong><p>{{rows.length?'Change your search or filters.':'Use the action above to add your first record.'}}</p></div>
-      <div v-if="filtered.length" class="pagination"><span>Page {{currentPage}} of {{pages}}</span><button class="icon" aria-label="Previous page" :disabled="currentPage<=1" @click="currentPage--"><ChevronLeft/></button><button class="icon" aria-label="Next page" :disabled="currentPage>=pages" @click="currentPage++"><ChevronRight/></button></div>
+      <div v-if="filtered.length && page!=='roster'" class="pagination"><span>Page {{currentPage}} of {{pages}}</span><button class="icon" aria-label="Previous page" :disabled="currentPage<=1" @click="currentPage--"><ChevronLeft/></button><button class="icon" aria-label="Next page" :disabled="currentPage>=pages" @click="currentPage++"><ChevronRight/></button></div>
+      <div v-else-if="filtered.length && page==='roster'" class="pagination"><span>Showing all {{num(filtered.length)}} SA members (scroll to view)</span></div>
   </section>
   <Teleport v-if="uploadOpen" to="body"><div class="dialog-overlay" @click.self="!uploadBusy&&(uploadOpen=false)"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="upload-master-title">
     <div class="dialog-head"><div><span class="dialog-context">Master SA</span><h2 id="upload-master-title">Upload Master SA</h2></div><button class="icon" aria-label="Close upload" :disabled="uploadBusy" @click="uploadOpen=false"><X :size="18"/></button></div>
