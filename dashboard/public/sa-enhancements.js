@@ -110,13 +110,15 @@
   }
 
   function renderSidebarItems() {
-    // 0. Add "Performance Commune" sub-link right under Overview link
+    // 0. Add "Performance Commune" & "Commune First Check" sub-links right under Overview link
     const ovLink = document.querySelector('a[href="#overview"], a[href*="#overview"]');
     if (ovLink && !document.getElementById("sa-ov-subnav")) {
       const ovWrap = document.createElement("div");
       ovWrap.id = "sa-ov-subnav";
       ovWrap.style.cssText = "display:flex;flex-direction:column;gap:2px;margin:2px 0 6px 18px;padding-left:10px;border-left:2px solid #e2e8f0;";
-      ovWrap.innerHTML = `<a id="sa-nav-perf-commune" href="#performance-commune" style="display:flex;align-items:center;justify-content:space-between;padding:5px 8px;border-radius:7px;font-size:12px;text-decoration:none;color:#475569;font-weight:500"><span>Performance Commune</span><span style="font-size:10px;color:#047857;font-weight:700">516</span></a>`;
+      ovWrap.innerHTML =
+        `<a id="sa-nav-perf-commune" href="#performance-commune" style="display:flex;align-items:center;justify-content:space-between;padding:5px 8px;border-radius:7px;font-size:12px;text-decoration:none;color:#475569;font-weight:500"><span>Performance Commune</span><span style="font-size:10px;color:#047857;font-weight:700">516</span></a>` +
+        `<a id="sa-nav-commune-first-check" href="#commune-first-check" style="display:flex;align-items:center;justify-content:space-between;padding:5px 8px;border-radius:7px;font-size:12px;text-decoration:none;color:#475569;font-weight:500"><span>Commune First Check</span></a>`;
       ovLink.parentNode.insertBefore(ovWrap, ovLink.nextSibling);
     }
 
@@ -166,6 +168,12 @@
       pcNav.style.background = location.hash === "#performance-commune" ? "#ecfdf5" : "";
       pcNav.style.color = location.hash === "#performance-commune" ? "#065f46" : "#475569";
       pcNav.style.fontWeight = location.hash === "#performance-commune" ? "700" : "500";
+    }
+    const cfcNav = document.getElementById("sa-nav-commune-first-check");
+    if (cfcNav) {
+      cfcNav.style.background = location.hash === "#commune-first-check" ? "#ecfdf5" : "";
+      cfcNav.style.color = location.hash === "#commune-first-check" ? "#065f46" : "#475569";
+      cfcNav.style.fontWeight = location.hash === "#commune-first-check" ? "700" : "500";
     }
   }
 
@@ -806,6 +814,507 @@
     loadAndDraw();
   }
 
+  async function renderCommuneFirstCheckPage() {
+    const page = showCustomPage();
+    if (!page) return;
+    let selectedDate = todayICT();
+    let regionFilter = "";
+    let dealerFilter = "";
+    let statusFilter = "";
+    let searchQ = "";
+    let activeTab = "detail";
+
+    page.innerHTML = `<div style="padding:40px;text-align:center;color:#64748b">Loading Commune First Check · Priority 516 Communes (SA Critical Location)…</div>`;
+
+    let p516 = { communes: [], sa_roles: {} };
+    let workspace = { roster: [] };
+    try {
+      const [pRes, wRes] = await Promise.all([
+        apiJson("/api/priority-516").catch(() => ({ communes: [], sa_roles: {} })),
+        apiJson("/api/workspace").catch(() => ({ roster: [] })),
+      ]);
+      p516 = pRes || p516;
+      workspace = wRes || workspace;
+    } catch {}
+
+    const rosterByEmpId = new Map();
+    for (const r of workspace.roster || []) {
+      const eid = String(r.employee_id || "").trim();
+      if (eid) rosterByEmpId.set(eid, r);
+    }
+
+    const criticalMap = new Map();
+    for (const [empId, r] of Object.entries(p516.sa_roles || {})) {
+      if (!r || !(r.crit || r.is_critical)) continue;
+      const eid = String(empId).trim();
+      const ws = rosterByEmpId.get(eid) || null;
+      criticalMap.set(eid, {
+        emp_id: eid,
+        telegram_id: String(ws?.telegram_id || "").trim(),
+        name: r.name || ws?.name || eid,
+        region: String(r.region || ws?.region || "").toUpperCase(),
+        dealer: String(r.dealer || ws?.dealer || "").toUpperCase(),
+        position: r.role || ws?.position || "SA Critical Location",
+        leave_start: ws?.leave_start || null,
+        leave_end: ws?.leave_end || null,
+        leave_reason: ws?.leave_reason || null,
+      });
+    }
+    for (const r of workspace.roster || []) {
+      if (String(r.position || "").trim().toLowerCase() !== "sa critical location") continue;
+      const eid = String(r.employee_id || "").trim();
+      if (!eid || criticalMap.has(eid)) continue;
+      criticalMap.set(eid, {
+        emp_id: eid,
+        telegram_id: String(r.telegram_id || "").trim(),
+        name: r.name || eid,
+        region: String(r.region || "").toUpperCase(),
+        dealer: String(r.dealer || "").toUpperCase(),
+        position: r.position || "SA Critical Location",
+        leave_start: r.leave_start || null,
+        leave_end: r.leave_end || null,
+        leave_reason: r.leave_reason || null,
+      });
+    }
+
+    const criticalSAs = [...criticalMap.values()].sort(
+      (a, b) => a.region.localeCompare(b.region) || a.dealer.localeCompare(b.dealer) || a.name.localeCompare(b.name)
+    );
+
+    const normC = (v) => String(v || "").toLowerCase().replace(/\s+/g, " ").trim();
+    const com516List = (p516.communes || []).map((c) => ({
+      ...c,
+      _c: normC(c.commune),
+      _d: normC(c.district),
+    }));
+    const isIn516 = (ev) => {
+      if (ev.in_516 === true) return true;
+      if (ev.wrong_plan === true || ev.wrong_plan_516 === true) return false;
+      const ec = normC(ev.commune);
+      if (!ec) return false;
+      const ed = normC(ev.district);
+      return com516List.some((c) => c._c === ec && (!ed || !c._d || c._d === ed));
+    };
+
+    const fmtDisplayDate = (iso) => {
+      const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
+    };
+    const isOnAL = (sa, dateIso) => {
+      if (!sa.leave_start || !sa.leave_end) return false;
+      const s = String(sa.leave_start).slice(0, 10);
+      const e = String(sa.leave_end).slice(0, 10);
+      return Boolean(s && e && dateIso >= s && dateIso <= e);
+    };
+
+    let liveData = { events: [], reasons: {} };
+
+    async function loadDay(forceFresh = false) {
+      page.innerHTML = `<div style="padding:40px;text-align:center;color:#64748b">Loading Commune First Check for ${esc(fmtDisplayDate(selectedDate))}…</div>`;
+      try {
+        const qs = forceFresh ? `&_t=${Date.now()}` : "";
+        liveData = await apiJson(`/api/live-map?from_date=${encodeURIComponent(selectedDate)}&to_date=${encodeURIComponent(selectedDate)}${qs}`);
+      } catch {
+        liveData = { events: [], reasons: {} };
+      }
+      draw();
+    }
+
+    function xmlEsc(v) {
+      return String(v == null ? "" : v)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function buildRows() {
+      const eventsByEmp = new Map();
+      const eventsByTid = new Map();
+      for (const e of liveData.events || []) {
+        const eid = String(e.staff_employee_id || e.reported_employee_id || "").trim();
+        const tid = String(e.employee_id || "").trim();
+        if (eid) {
+          if (!eventsByEmp.has(eid)) eventsByEmp.set(eid, []);
+          eventsByEmp.get(eid).push(e);
+        }
+        if (tid) {
+          if (!eventsByTid.has(tid)) eventsByTid.set(tid, []);
+          eventsByTid.get(tid).push(e);
+        }
+      }
+      const reasonsObj = liveData.reasons && typeof liveData.reasons === "object" ? liveData.reasons : {};
+
+      return criticalSAs.map((sa) => {
+        const evs = (eventsByEmp.get(sa.emp_id) || (sa.telegram_id ? eventsByTid.get(sa.telegram_id) : null) || [])
+          .slice()
+          .sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
+        const outletVisit = evs.length;
+        let onPlanVisits = 0;
+        let wrongPlanVisits = 0;
+        for (const ev of evs) {
+          if (isIn516(ev)) onPlanVisits++;
+          else wrongPlanVisits++;
+        }
+        const firstEv = evs[0] || null;
+        const firstTime = firstEv ? String(firstEv.at || "").slice(11, 16) || "—" : "—";
+        const firstCommune = firstEv ? String(firstEv.commune || "").trim() || "—" : "—";
+        const alActive = isOnAL(sa, selectedDate);
+        let status = "No Check-In";
+        if (outletVisit > 0) {
+          status = isIn516(firstEv) ? "On Plan" : "Wrong Plan";
+        } else if (alActive) {
+          status = "AL";
+        }
+
+        const tidFromEv = firstEv ? String(firstEv.employee_id || "").trim() : "";
+        const rawReasons =
+          (sa.telegram_id && reasonsObj[sa.telegram_id]) ||
+          (tidFromEv && reasonsObj[tidFromEv]) ||
+          reasonsObj[sa.emp_id] ||
+          [];
+        const cleanReasons = (Array.isArray(rawReasons) ? rawReasons : [rawReasons])
+          .map((x) => String(x || "").trim())
+          .filter(Boolean);
+        let reason = "—";
+        if (wrongPlanVisits > 0) {
+          reason = cleanReasons.length ? cleanReasons.join(" | ") : "Awaiting reason";
+        } else if (status === "AL") {
+          reason = sa.leave_reason || "Annual Leave (AL)";
+        }
+
+        return {
+          region: sa.region,
+          dealer: sa.dealer,
+          emp_id: sa.emp_id,
+          name: sa.name,
+          outletVisit,
+          onPlanVisits,
+          wrongPlanVisits,
+          firstTime,
+          firstCommune,
+          status,
+          reason,
+        };
+      });
+    }
+
+    function draw() {
+      const allRows = buildRows();
+      const regions = [...new Set(allRows.map((r) => r.region).filter(Boolean))].sort();
+      const dealers = [...new Set(allRows.filter((r) => !regionFilter || r.region === regionFilter).map((r) => r.dealer).filter(Boolean))].sort();
+      const ql = searchQ.trim().toLowerCase();
+
+      const filtered = allRows.filter((r) => {
+        if (regionFilter && r.region !== regionFilter) return false;
+        if (dealerFilter && r.dealer !== dealerFilter) return false;
+        if (statusFilter && r.status !== statusFilter) return false;
+        if (ql && !`${r.region} ${r.dealer} ${r.emp_id} ${r.name} ${r.firstCommune} ${r.reason}`.toLowerCase().includes(ql)) return false;
+        return true;
+      });
+
+      const totalRoster = filtered.length;
+      const onPlanCount = filtered.filter((r) => r.status === "On Plan").length;
+      const wrongPlanCount = filtered.filter((r) => r.status === "Wrong Plan").length;
+      const alCount = filtered.filter((r) => r.status === "AL").length;
+      const noCheckInCount = filtered.filter((r) => r.status === "No Check-In").length;
+      const totalOutletVisit = filtered.reduce((acc, r) => acc + r.outletVisit, 0);
+      const checkedInTotal = onPlanCount + wrongPlanCount;
+      const onPlanPct = checkedInTotal > 0 ? Math.round((onPlanCount / checkedInTotal) * 100) : 0;
+
+      const regMap = new Map();
+      for (const r of filtered) {
+        const reg = r.region || "OTHER";
+        if (!regMap.has(reg)) {
+          regMap.set(reg, { region: reg, total: 0, checkedIn: 0, onPlan: 0, wrongPlan: 0, al: 0, noCheckIn: 0, visits: 0 });
+        }
+        const g = regMap.get(reg);
+        g.total++;
+        g.visits += r.outletVisit;
+        if (r.status === "On Plan") { g.checkedIn++; g.onPlan++; }
+        else if (r.status === "Wrong Plan") { g.checkedIn++; g.wrongPlan++; }
+        else if (r.status === "AL") { g.al++; }
+        else { g.noCheckIn++; }
+      }
+      const regRows = [...regMap.values()].sort((a, b) => a.region.localeCompare(b.region));
+
+      const statusBadge = (st) => {
+        if (st === "On Plan") return `<span style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:700;background:#dcfce7;color:#15803d">On Plan</span>`;
+        if (st === "Wrong Plan") return `<span style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:700;background:#fee2e2;color:#b91c1c">Wrong Plan</span>`;
+        if (st === "AL") return `<span style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:700;background:#fef3c7;color:#b45309">AL</span>`;
+        return `<span style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:600;background:#f1f5f9;color:#64748b">No Check-In</span>`;
+      };
+
+      let tableHtml = "";
+      if (activeTab === "detail") {
+        const bodyRows = filtered.map((r) => `
+          <tr style="border-bottom:1px solid #f1f5f9">
+            <td style="padding:10px 12px;font-weight:700;color:#0f172a;white-space:nowrap">${esc(r.region)}</td>
+            <td style="padding:10px 12px;font-weight:700;color:#0f172a;white-space:nowrap">${esc(r.dealer)}</td>
+            <td style="padding:10px 12px;font-family:monospace;font-size:12px;color:#334155;white-space:nowrap">${esc(r.emp_id)}</td>
+            <td style="padding:10px 12px;font-weight:600;color:#0f172a;white-space:nowrap">${esc(r.name)}</td>
+            <td style="padding:10px 12px;text-align:center;font-weight:700;color:#0f172a">${r.outletVisit}</td>
+            <td style="padding:10px 12px;text-align:center;font-weight:${r.onPlanVisits ? "700" : "400"};color:${r.onPlanVisits ? "#047857" : "#94a3b8"}">${r.onPlanVisits}</td>
+            <td style="padding:10px 12px;text-align:center;font-weight:${r.wrongPlanVisits ? "700" : "400"};color:${r.wrongPlanVisits ? "#dc2626" : "#94a3b8"}">${r.wrongPlanVisits}</td>
+            <td style="padding:10px 12px;text-align:center;color:#334155;white-space:nowrap">${esc(r.firstTime)}</td>
+            <td style="padding:10px 12px;color:#0f172a;white-space:nowrap">${esc(r.firstCommune)}</td>
+            <td style="padding:10px 12px;text-align:center;white-space:nowrap">${statusBadge(r.status)}</td>
+            <td style="padding:10px 12px;color:${r.reason === "Awaiting reason" ? "#94a3b8" : "#334155"};font-size:12px;max-width:260px;white-space:normal;word-break:break-word">${esc(r.reason)}</td>
+          </tr>`).join("");
+
+        tableHtml = `
+          <table style="width:100%;border-collapse:collapse;font-size:12.5px">
+            <thead>
+              <tr style="background:#0f5c43;color:#ffffff;text-align:left">
+                <th style="padding:11px 12px;white-space:nowrap">Region</th>
+                <th style="padding:11px 12px;white-space:nowrap">Dealer</th>
+                <th style="padding:11px 12px;white-space:nowrap">Employees ID</th>
+                <th style="padding:11px 12px;white-space:nowrap">Sale Name</th>
+                <th style="padding:11px 12px;text-align:center;white-space:nowrap">Outlet Visit</th>
+                <th style="padding:11px 12px;text-align:center;white-space:nowrap">On Plan</th>
+                <th style="padding:11px 12px;text-align:center;white-space:nowrap">Wrong Plan</th>
+                <th style="padding:11px 12px;text-align:center;white-space:nowrap">First Time Check In</th>
+                <th style="padding:11px 12px;white-space:nowrap">Commune First Check</th>
+                <th style="padding:11px 12px;text-align:center;white-space:nowrap">Status</th>
+                <th style="padding:11px 12px;white-space:nowrap">Reason</th>
+              </tr>
+            </thead>
+            <tbody>${bodyRows || `<tr><td colspan="11" style="padding:28px;text-align:center;color:#64748b">No SA Critical Location records match filters.</td></tr>`}</tbody>
+          </table>`;
+      } else {
+        const regBody = regRows.map((g) => {
+          const pct = g.checkedIn > 0 ? ((g.onPlan / g.checkedIn) * 100).toFixed(1) : "0.0";
+          return `<tr style="border-bottom:1px solid #f1f5f9">
+            <td style="padding:10px 12px;font-weight:700;color:#0f172a">${esc(g.region)}</td>
+            <td style="padding:10px 12px;text-align:center;font-weight:600">${g.total}</td>
+            <td style="padding:10px 12px;text-align:center;font-weight:600">${g.checkedIn}</td>
+            <td style="padding:10px 12px;text-align:center;font-weight:700;color:#047857">${g.onPlan}</td>
+            <td style="padding:10px 12px;text-align:center;font-weight:700;color:#dc2626">${g.wrongPlan}</td>
+            <td style="padding:10px 12px;text-align:center;font-weight:700;color:#b45309">${g.al}</td>
+            <td style="padding:10px 12px;text-align:center;color:#64748b">${g.noCheckIn}</td>
+            <td style="padding:10px 12px;text-align:center;font-weight:700;color:#047857">${pct}%</td>
+            <td style="padding:10px 12px;text-align:center;font-weight:700;color:#0f172a">${g.visits}</td>
+          </tr>`;
+        }).join("");
+        const grandPct = checkedInTotal > 0 ? ((onPlanCount / checkedInTotal) * 100).toFixed(1) : "0.0";
+        tableHtml = `
+          <table style="width:100%;border-collapse:collapse;font-size:13px">
+            <thead>
+              <tr style="background:#0f5c43;color:#ffffff;text-align:left">
+                <th style="padding:11px 12px">Region</th>
+                <th style="padding:11px 12px;text-align:center">Total SA Critical</th>
+                <th style="padding:11px 12px;text-align:center">SA Checked In</th>
+                <th style="padding:11px 12px;text-align:center">On Plan (516)</th>
+                <th style="padding:11px 12px;text-align:center">Wrong Plan</th>
+                <th style="padding:11px 12px;text-align:center">AL</th>
+                <th style="padding:11px 12px;text-align:center">No Check-In</th>
+                <th style="padding:11px 12px;text-align:center">On Plan %</th>
+                <th style="padding:11px 12px;text-align:center">Total Outlet Visit</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${regBody}
+              <tr style="background:#ecfdf5;font-weight:800;border-top:2px solid #0f5c43">
+                <td style="padding:11px 12px;color:#065f46">Grand Total</td>
+                <td style="padding:11px 12px;text-align:center">${totalRoster}</td>
+                <td style="padding:11px 12px;text-align:center">${checkedInTotal}</td>
+                <td style="padding:11px 12px;text-align:center;color:#047857">${onPlanCount}</td>
+                <td style="padding:11px 12px;text-align:center;color:#dc2626">${wrongPlanCount}</td>
+                <td style="padding:11px 12px;text-align:center;color:#b45309">${alCount}</td>
+                <td style="padding:11px 12px;text-align:center;color:#64748b">${noCheckInCount}</td>
+                <td style="padding:11px 12px;text-align:center;color:#047857">${grandPct}%</td>
+                <td style="padding:11px 12px;text-align:center">${totalOutletVisit}</td>
+              </tr>
+            </tbody>
+          </table>`;
+      }
+
+      page.innerHTML = `
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px">
+          <div>
+            <h1 style="margin:0;font-size:20px;font-weight:800;color:#0f172a">Commune First Check · Priority 516 Communes</h1>
+            <div style="font-size:12px;color:#64748b;margin-top:2px">Tracking <b>SA Critical Location</b> (${criticalSAs.length} SA). On Plan and Wrong Plan classify each employee's first visit against the Priority 516 list.</div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+            <button id="sa-cfc-tab-d" type="button" style="padding:8px 14px;border-radius:8px;border:1px solid #cbd5e1;background:${activeTab === "detail" ? "#0f5c43" : "#fff"};color:${activeTab === "detail" ? "#fff" : "#334155"};font-weight:700;cursor:pointer;font-size:12px">Commune Detail (${filtered.length})</button>
+            <button id="sa-cfc-tab-r" type="button" style="padding:8px 14px;border-radius:8px;border:1px solid #cbd5e1;background:${activeTab === "region" ? "#0f5c43" : "#fff"};color:${activeTab === "region" ? "#fff" : "#334155"};font-weight:700;cursor:pointer;font-size:12px">Summary by Region (${regRows.length})</button>
+            <button id="sa-cfc-refresh" type="button" style="padding:8px 14px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-weight:600;cursor:pointer;font-size:12px">Refresh</button>
+            <button id="sa-cfc-export" type="button" style="padding:8px 14px;border-radius:8px;border:none;background:#0f5c43;color:#fff;font-weight:700;cursor:pointer;font-size:12px">⬇ Export Excel (.xls)</button>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;margin-bottom:14px">
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label style="font-size:11px;font-weight:600;color:#64748b">Date (ICT)</label>
+            <input id="sa-cfc-date" type="date" value="${esc(selectedDate)}" style="padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px" />
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label style="font-size:11px;font-weight:600;color:#64748b">Region</label>
+            <select id="sa-cfc-reg" style="padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px;min-width:130px"><option value="">All Regions (${regions.length})</option>${regions.map((r) => `<option value="${esc(r)}"${r === regionFilter ? " selected" : ""}>${esc(r)}</option>`).join("")}</select>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label style="font-size:11px;font-weight:600;color:#64748b">Dealer</label>
+            <select id="sa-cfc-dlr" style="padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px;min-width:140px"><option value="">All Dealers (${dealers.length})</option>${dealers.map((d) => `<option value="${esc(d)}"${d === dealerFilter ? " selected" : ""}>${esc(d)}</option>`).join("")}</select>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label style="font-size:11px;font-weight:600;color:#64748b">Status (516)</label>
+            <select id="sa-cfc-status" style="padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px;min-width:130px">
+              <option value="">All Status</option>
+              <option value="On Plan"${statusFilter === "On Plan" ? " selected" : ""}>On Plan</option>
+              <option value="Wrong Plan"${statusFilter === "Wrong Plan" ? " selected" : ""}>Wrong Plan</option>
+              <option value="AL"${statusFilter === "AL" ? " selected" : ""}>AL</option>
+              <option value="No Check-In"${statusFilter === "No Check-In" ? " selected" : ""}>No Check-In</option>
+            </select>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;flex:1;min-width:220px">
+            <label style="font-size:11px;font-weight:600;color:#64748b">Search ID / Sale / Commune</label>
+            <input id="sa-cfc-q" type="search" value="${esc(searchQ)}" placeholder="Employee ID, Sale Name, Dealer, Commune…" style="padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px" />
+          </div>
+          <button id="sa-cfc-clear" type="button" style="padding:7px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#334155;font-weight:600;cursor:pointer;font-size:12.5px">↻ Clear</button>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;margin-bottom:14px">
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;display:flex;align-items:center;gap:12px">
+            <div style="width:36px;height:36px;border-radius:10px;background:#f1f5f9;display:flex;align-items:center;justify-content:center;font-size:16px">👥</div>
+            <div><div style="font-size:11px;color:#64748b">Total SA Critical (${esc(fmtDisplayDate(selectedDate))})</div><div style="font-size:20px;font-weight:800;color:#0f172a">${totalRoster}</div></div>
+          </div>
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;display:flex;align-items:center;gap:12px">
+            <div style="width:36px;height:36px;border-radius:10px;background:#dcfce7;display:flex;align-items:center;justify-content:center;font-size:16px;color:#15803d">✓</div>
+            <div><div style="font-size:11px;color:#64748b">On Plan in 516 (${onPlanPct}%)</div><div style="font-size:20px;font-weight:800;color:#15803d">${onPlanCount}</div></div>
+          </div>
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;display:flex;align-items:center;gap:12px">
+            <div style="width:36px;height:36px;border-radius:10px;background:#fee2e2;display:flex;align-items:center;justify-content:center;font-size:16px;color:#dc2626">!</div>
+            <div><div style="font-size:11px;color:#64748b">Wrong Plan (Outside 516)</div><div style="font-size:20px;font-weight:800;color:#dc2626">${wrongPlanCount}</div></div>
+          </div>
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;display:flex;align-items:center;gap:12px">
+            <div style="width:36px;height:36px;border-radius:10px;background:#fef3c7;display:flex;align-items:center;justify-content:center;font-size:16px;color:#d97706">📅</div>
+            <div><div style="font-size:11px;color:#64748b">Annual Leave (AL)</div><div style="font-size:20px;font-weight:800;color:#d97706">${alCount}</div></div>
+          </div>
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;display:flex;align-items:center;gap:12px">
+            <div style="width:36px;height:36px;border-radius:10px;background:#f1f5f9;display:flex;align-items:center;justify-content:center;font-size:16px;color:#64748b">👤</div>
+            <div><div style="font-size:11px;color:#64748b">No Check-In</div><div style="font-size:20px;font-weight:800;color:#0f172a">${noCheckInCount}</div></div>
+          </div>
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;display:flex;align-items:center;gap:12px">
+            <div style="width:36px;height:36px;border-radius:10px;background:#dcfce7;display:flex;align-items:center;justify-content:center;font-size:16px;color:#047857">📍</div>
+            <div><div style="font-size:11px;color:#64748b">Total Outlet Visit</div><div style="font-size:20px;font-weight:800;color:#0f172a">${totalOutletVisit}</div></div>
+          </div>
+        </div>
+
+        <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:auto;max-height:70vh">${tableHtml}</div>`;
+
+      page.querySelector("#sa-cfc-tab-d").onclick = () => { activeTab = "detail"; draw(); };
+      page.querySelector("#sa-cfc-tab-r").onclick = () => { activeTab = "region"; draw(); };
+      page.querySelector("#sa-cfc-refresh").onclick = () => loadDay(true);
+      page.querySelector("#sa-cfc-date").onchange = (ev) => { selectedDate = ev.target.value || todayICT(); loadDay(false); };
+      page.querySelector("#sa-cfc-reg").onchange = (ev) => { regionFilter = ev.target.value; dealerFilter = ""; draw(); };
+      page.querySelector("#sa-cfc-dlr").onchange = (ev) => { dealerFilter = ev.target.value; draw(); };
+      page.querySelector("#sa-cfc-status").onchange = (ev) => { statusFilter = ev.target.value; draw(); };
+      page.querySelector("#sa-cfc-q").oninput = (ev) => { searchQ = ev.target.value; draw(); };
+      page.querySelector("#sa-cfc-clear").onclick = () => { regionFilter = ""; dealerFilter = ""; statusFilter = ""; searchQ = ""; draw(); };
+      page.querySelector("#sa-cfc-export").onclick = () => {
+        const stStyle = (st) => (st === "On Plan" ? "sOn" : st === "Wrong Plan" ? "sWrong" : st === "AL" ? "sAl" : "sNo");
+        const detailXml = filtered.map((r) => `
+          <Row>
+            <Cell ss:StyleID="sCell"><Data ss:Type="String">${xmlEsc(r.region)}</Data></Cell>
+            <Cell ss:StyleID="sCell"><Data ss:Type="String">${xmlEsc(r.dealer)}</Data></Cell>
+            <Cell ss:StyleID="sCell"><Data ss:Type="String">${xmlEsc(r.emp_id)}</Data></Cell>
+            <Cell ss:StyleID="sCell"><Data ss:Type="String">${xmlEsc(r.name)}</Data></Cell>
+            <Cell ss:StyleID="sNum"><Data ss:Type="Number">${r.outletVisit}</Data></Cell>
+            <Cell ss:StyleID="sNumOn"><Data ss:Type="Number">${r.onPlanVisits}</Data></Cell>
+            <Cell ss:StyleID="sNumWr"><Data ss:Type="Number">${r.wrongPlanVisits}</Data></Cell>
+            <Cell ss:StyleID="sCenter"><Data ss:Type="String">${xmlEsc(r.firstTime)}</Data></Cell>
+            <Cell ss:StyleID="sCell"><Data ss:Type="String">${xmlEsc(r.firstCommune)}</Data></Cell>
+            <Cell ss:StyleID="${stStyle(r.status)}"><Data ss:Type="String">${xmlEsc(r.status)}</Data></Cell>
+            <Cell ss:StyleID="sCell"><Data ss:Type="String">${xmlEsc(r.reason)}</Data></Cell>
+          </Row>`).join("");
+        const regXml = regRows.map((g) => {
+          const pct = g.checkedIn > 0 ? ((g.onPlan / g.checkedIn) * 100).toFixed(1) + "%" : "0.0%";
+          return `<Row>
+            <Cell ss:StyleID="sCell"><Data ss:Type="String">${xmlEsc(g.region)}</Data></Cell>
+            <Cell ss:StyleID="sNum"><Data ss:Type="Number">${g.total}</Data></Cell>
+            <Cell ss:StyleID="sNum"><Data ss:Type="Number">${g.checkedIn}</Data></Cell>
+            <Cell ss:StyleID="sNumOn"><Data ss:Type="Number">${g.onPlan}</Data></Cell>
+            <Cell ss:StyleID="sNumWr"><Data ss:Type="Number">${g.wrongPlan}</Data></Cell>
+            <Cell ss:StyleID="sNum"><Data ss:Type="Number">${g.al}</Data></Cell>
+            <Cell ss:StyleID="sNum"><Data ss:Type="Number">${g.noCheckIn}</Data></Cell>
+            <Cell ss:StyleID="sCenter"><Data ss:Type="String">${pct}</Data></Cell>
+            <Cell ss:StyleID="sNum"><Data ss:Type="Number">${g.visits}</Data></Cell>
+          </Row>`;
+        }).join("");
+        const grandPct = checkedInTotal > 0 ? ((onPlanCount / checkedInTotal) * 100).toFixed(1) + "%" : "0.0%";
+        const workbook = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+  <Styles>
+    <Style ss:ID="sHdr"><Interior ss:Color="#0F5C43" ss:Pattern="Solid"/><Font ss:Bold="1" ss:Color="#FFFFFF"/><Alignment ss:Horizontal="Center" ss:Vertical="Center"/></Style>
+    <Style ss:ID="sCell"><Alignment ss:Vertical="Center"/></Style>
+    <Style ss:ID="sCenter"><Alignment ss:Horizontal="Center" ss:Vertical="Center"/></Style>
+    <Style ss:ID="sNum"><Alignment ss:Horizontal="Center" ss:Vertical="Center"/><Font ss:Bold="1"/></Style>
+    <Style ss:ID="sNumOn"><Alignment ss:Horizontal="Center" ss:Vertical="Center"/><Font ss:Bold="1" ss:Color="#047857"/></Style>
+    <Style ss:ID="sNumWr"><Alignment ss:Horizontal="Center" ss:Vertical="Center"/><Font ss:Bold="1" ss:Color="#DC2626"/></Style>
+    <Style ss:ID="sOn"><Interior ss:Color="#DCFCE7" ss:Pattern="Solid"/><Font ss:Bold="1" ss:Color="#15803D"/><Alignment ss:Horizontal="Center" ss:Vertical="Center"/></Style>
+    <Style ss:ID="sWrong"><Interior ss:Color="#FEE2E2" ss:Pattern="Solid"/><Font ss:Bold="1" ss:Color="#B91C1C"/><Alignment ss:Horizontal="Center" ss:Vertical="Center"/></Style>
+    <Style ss:ID="sAl"><Interior ss:Color="#FEF3C7" ss:Pattern="Solid"/><Font ss:Bold="1" ss:Color="#B45309"/><Alignment ss:Horizontal="Center" ss:Vertical="Center"/></Style>
+    <Style ss:ID="sNo"><Interior ss:Color="#F1F5F9" ss:Pattern="Solid"/><Font ss:Color="#64748B"/><Alignment ss:Horizontal="Center" ss:Vertical="Center"/></Style>
+    <Style ss:ID="sGrand"><Interior ss:Color="#ECFDF5" ss:Pattern="Solid"/><Font ss:Bold="1" ss:Color="#065F46"/><Alignment ss:Horizontal="Center" ss:Vertical="Center"/></Style>
+  </Styles>
+  <Worksheet ss:Name="Commune Detail">
+    <Table>
+      <Row>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">Region</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">Dealer</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">Employees ID</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">Sale Name</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">Outlet Visit</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">On Plan</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">Wrong Plan</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">First Time Check In</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">Commune First Check</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">Status</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">Reason</Data></Cell>
+      </Row>
+      ${detailXml}
+    </Table>
+  </Worksheet>
+  <Worksheet ss:Name="Summary by Region">
+    <Table>
+      <Row>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">Region</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">Total SA Critical</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">SA Checked In</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">On Plan (516)</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">Wrong Plan</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">AL</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">No Check-In</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">On Plan %</Data></Cell>
+        <Cell ss:StyleID="sHdr"><Data ss:Type="String">Total Outlet Visit</Data></Cell>
+      </Row>
+      ${regXml}
+      <Row>
+        <Cell ss:StyleID="sGrand"><Data ss:Type="String">Grand Total</Data></Cell>
+        <Cell ss:StyleID="sGrand"><Data ss:Type="Number">${totalRoster}</Data></Cell>
+        <Cell ss:StyleID="sGrand"><Data ss:Type="Number">${checkedInTotal}</Data></Cell>
+        <Cell ss:StyleID="sGrand"><Data ss:Type="Number">${onPlanCount}</Data></Cell>
+        <Cell ss:StyleID="sGrand"><Data ss:Type="Number">${wrongPlanCount}</Data></Cell>
+        <Cell ss:StyleID="sGrand"><Data ss:Type="Number">${alCount}</Data></Cell>
+        <Cell ss:StyleID="sGrand"><Data ss:Type="Number">${noCheckInCount}</Data></Cell>
+        <Cell ss:StyleID="sGrand"><Data ss:Type="String">${grandPct}</Data></Cell>
+        <Cell ss:StyleID="sGrand"><Data ss:Type="Number">${totalOutletVisit}</Data></Cell>
+      </Row>
+    </Table>
+  </Worksheet>
+</Workbook>`;
+        const blob = new Blob([workbook], { type: "application/vnd.ms-excel;charset=utf-8;" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `SA-Commune-First-Check-516-${selectedDate}.xls`;
+        a.click();
+      };
+    }
+
+    loadDay(false);
+  }
+
   function renderCustomPage() {
     renderSidebarItems();
     const h = location.hash || "";
@@ -813,6 +1322,8 @@
       renderPlanSaPage();
     } else if (h === "#performance-commune") {
       renderPerformanceCommunePage();
+    } else if (h === "#commune-first-check") {
+      renderCommuneFirstCheckPage();
     } else if (h.startsWith("#controller/")) {
       const name = decodeURIComponent(h.slice("#controller/".length));
       renderControllerSubPage(name);
