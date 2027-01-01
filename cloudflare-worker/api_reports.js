@@ -789,8 +789,9 @@ export async function handleLiveMap(db, day, fromDate, toDate, env = null) {
 
     const saRoleObj = p516?.sa_roles?.[staffEmployeeId] || p516?.sa_roles?.[String(ri?.employee_id || "").trim()] || null;
     const isCriticalSa = Boolean(saRoleObj?.crit);
-    const hit516 = matchCommune516(p516, p.commune || vInfo?.commune_en, p.district);
-    const wrongPlan516 = Boolean(isCriticalSa && (p.commune || vInfo?.commune_en) && !hit516);
+    const resolvedCommune = String(p.commune || vInfo?.commune_en || "").trim();
+    const hit516 = matchCommune516(p516, resolvedCommune, p.district);
+    const wrongPlan516 = Boolean(resolvedCommune && !hit516);
 
     return {
       id: p.id,
@@ -806,7 +807,7 @@ export async function handleLiveMap(db, day, fromDate, toDate, env = null) {
       group: canonicalDashboardGroupName(p.group_name || String(p.group_id || "")),
       province: p.province || null,
       district: p.district || null,
-      commune: p.commune || vInfo?.commune_en || null,
+      commune: resolvedCommune || null,
       village: vInfo?.village || null,
       village_km: vInfo?.village_km || null,
       sa_role: saRoleObj?.role || ri?.position || "SA",
@@ -819,12 +820,12 @@ export async function handleLiveMap(db, day, fromDate, toDate, env = null) {
       at: p.at,
       outlet: sequence,
       leg_km: legKm,
-      wrong_plan: isCriticalSa ? wrongPlan516 : false,
-      planned_route: isCriticalSa ? "516 Priority Communes (SA Critical Location)" : null,
-      planned_communes: isCriticalSa
-        ? hit516
-          ? [`${hit516.commune} (Grade ${hit516.grade})`]
-          : ["Outside 516 Communes"]
+      wrong_plan: wrongPlan516,
+      planned_route: "516 Priority Communes",
+      planned_communes: hit516
+        ? [`${hit516.commune} (Grade ${hit516.grade})`]
+        : resolvedCommune
+        ? ["Outside 516 Communes"]
         : [],
     };
   });
